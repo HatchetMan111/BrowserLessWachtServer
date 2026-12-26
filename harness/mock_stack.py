@@ -9,24 +9,34 @@ Routen:
   POST /v1/chat/completions        OpenRouter-Mock (liefert Extraktionspläne)
   GET  /v1/key                     Key-Test
   GET  /v1/models                  Modellliste
+  POST /screenshot?token=...       Browserless-Screenshot-Mock (liefert ein kleines PNG)
+  POST /bot<token>/sendMessage     Telegram-Mock (sammelt Nachrichten in STATE)
+  POST /ntfy/<topic>               ntfy-Mock (sammelt Nachrichten in STATE)
   POST /_control                   Zustand ändern, z. B. {"coffee_price": "1.249,00 €"}
+  GET  /_state                     Zähler + gesammelte Telegram-/ntfy-Nachrichten
   GET  /_health                    {"status":"ok"}
 """
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 import sys
-import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 STATE: dict = {
     "token": "testtoken",
     "coffee_price": "1.299,00 €",
     "content_calls": 0,
     "chat_calls": 0,
+    "screenshot_calls": 0,
+    "telegram_messages": [],
+    "ntfy_messages": [],
 }
+
+# Kleines gültiges PNG (64x40) als Screenshot-Mock
+TINY_PNG = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAEAAAAAoCAIAAADBrGu+AAAArklEQVR4nO2ZMQ5AQBREERUSp3AJt1HqHEWndBuXcA69YhPZhCWCnR2ZV5Eo/svs+AlxVpQRMwl6gKdIAE1q3yxThZrjFnk9b9f/SsBg+4XG/ozQJyABNAcdMHh4I71SNvoEJICGXsBZ4pDXmQ19AhJAQy/gLHE/jD7ncNG1zfkD9AlIAI2zA5eHLxDoE5AAmm/3gIci0ScgATTaA2gOEmD5Rm2gTyDWPzIwEkCzAhpCFR9IKOz7AAAAAElFTkSuQmCC")
 
 SHOP_PRODUCTS = [
     ("Kaffeemaschine Barista Pro", "coffee", "Kaffeemaschinen", "4.8", 1299.0),
@@ -152,7 +162,9 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def _send_text(self, status: int, text: str, content_type: str = "text/html; charset=utf-8", headers: dict | None = None) -> None:
-        body = text.encode("utf-8")
+        self._send_bytes(status, text.encode("utf-8"), content_type=content_type, headers=headers)
+
+    def _send_bytes(self, status: int, body: bytes, content_type: str = "application/octet-stream", headers: dict | None = None) -> None:
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
@@ -161,19 +173,26 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def _read_json(self) -> dict:
+    def _read_raw(self) -> bytes:
         length = int(self.headers.get("Content-Length") or 0)
-        if length <= 0:
-            return {}
-        try:
-            return json.loads(self.rfile.read(length).decode("utf-8"))
-        except ValueError:
-            return {}
+        return self.rfile.read(length) if length > 0 else b""
 
     def do_GET(self) -> None:  # noqa: N802
         parsed = urlparse(self.path)
         if parsed.path == "/_health":
             return self._send_json(200, {"status": "ok"})
+        if parsed.path == "/_state":
+            return self._send_json(
+                200,
+                {
+                    "content_calls": STATE["content_calls"],
+                    "chat_calls": STATE["chat_calls"],
+                    "screenshot_calls": STATE["screenshot_calls"],
+                    "telegram_messages": STATE["telegram_messages"],
+                    "ntfy_messages": STATE["ntfy_messages"],
+                    "coffee_price": STATE["coffee_price"],
+                },
+            )
         if parsed.path.startswith("/v1/models"):
             return self._send_json(
                 200,
@@ -197,13 +216,53 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:  # noqa: N802
         parsed = urlparse(self.path)
         query = parse_qs(parsed.query)
-        body = self._read_json()
+        raw = self._read_raw()
+        try:
+            body = json.loads(raw.decode("utf-8")) if raw else {}
+        except ValueError:
+            body = {}
+        if not isinstance(body, dict):
+            body = {}
 
         if parsed.path == "/_control":
             for key in ("coffee_price", "token"):
                 if key in body:
                     STATE[key] = str(body[key])
             return self._send_json(200, {"ok": True, "state": {"coffee_price": STATE["coffee_price"]}})
+
+        if parsed.path == "/screenshot":
+            token = (query.get("token") or [""])[0]
+            if token != STATE["token"]:
+                return self._send_json(401, {"message": "invalid token"})
+            STATE["screenshot_calls"] += 1
+            return self._send_bytes(
+                200,
+                TINY_PNG,
+                content_type="image/png",
+                headers={
+                    "X-Response-URL": str(body.get("url") or ""),
+                    "X-Response-Code": "200",
+                },
+            )
+
+        if parsed.path.startswith("/bot") and parsed.path.endswith("/sendMessage"):
+            token = parsed.path[len("/bot"): -len("/sendMessage")]
+            chat_id = body.get("chat_id")
+            message = str(body.get("text") or "")
+            if not token or not chat_id or not message:
+                return self._send_json(400, {"ok": False, "description": "token, chat_id and text required"})
+            STATE["telegram_messages"].append({"token": token, "chat_id": str(chat_id), "text": message})
+            return self._send_json(200, {"ok": True, "result": {"message_id": len(STATE["telegram_messages"])}})
+
+        if parsed.path.startswith("/ntfy/"):
+            topic = unquote(parsed.path[len("/ntfy/"):]).strip("/")
+            message = raw.decode("utf-8", errors="replace")
+            if not topic or not message:
+                return self._send_text(400, "bad request", content_type="text/plain; charset=utf-8")
+            STATE["ntfy_messages"].append(
+                {"topic": topic, "text": message, "title": self.headers.get("Title") or ""}
+            )
+            return self._send_text(200, "ok", content_type="text/plain; charset=utf-8")
 
         if parsed.path == "/content":
             token = (query.get("token") or [""])[0]

@@ -79,9 +79,12 @@ def run_e2e(page, args, shots: Path) -> dict:
 
     page.fill("#set-b-url", args.browserless_url)
     page.fill("#set-b-token", args.browserless_token)
+    page.fill("#set-o-model", "unsaved/model-keep")
     bcard = page.locator(".settings-card").nth(0)
     bcard.get_by_role("button", name="Speichern").click()
     page.get_by_text("Browserless-Einstellungen gespeichert.").wait_for(timeout=8000)
+    check("Settings: Browserless-Speichern überschreibt ungespeichertes Modell nicht",
+          page.input_value("#set-o-model") == "unsaved/model-keep", page.input_value("#set-o-model"))
     bcard.get_by_role("button", name="Verbindung testen").click()
     page.get_by_text("Verbindung erfolgreich").wait_for(timeout=10000)
     check("Browserless: Speichern + Verbindungstest", True)
@@ -97,8 +100,27 @@ def run_e2e(page, args, shots: Path) -> dict:
     page.get_by_text("Modelle geladen").wait_for(timeout=10000)
     options = page.locator("#model-options option").count()
     check("OpenRouter: Speichern + Key-Test + Modellliste", options >= 3, f"Modelle: {options}")
-    check("Einstellungen: Token/Key maskiert (keine Klartext-Secrets)",
-          "testtoken" not in page.content() and args.openrouter_key not in page.content())
+
+    ncard = page.locator("section.settings-card", has_text="Benachrichtigungen")
+    page.fill("#set-tg-token", "123456:MOCKTG-SECRET")
+    page.fill("#set-tg-chat", "-100999")
+    page.fill("#set-ntfy-url", args.notify_url)
+    page.fill("#set-ntfy-topic", "scrapewacht-test")
+    ncard.get_by_role("button", name="Speichern").click()
+    page.get_by_text("Benachrichtigungs-Einstellungen gespeichert.").wait_for(timeout=8000)
+    ncard.get_by_role("button", name="Testnachricht senden").click()
+    page.get_by_text("Testnachricht:").wait_for(timeout=10000)
+    notify_text = ncard.inner_text()
+    check("Benachrichtigungen: Speichern + Testnachricht (Telegram + ntfy)",
+          "✅ Telegram" in notify_text and "✅ ntfy" in notify_text, notify_text[:220])
+    check("Einstellungen: Token/Keys maskiert (keine Klartext-Secrets)",
+          "testtoken" not in page.content() and args.openrouter_key not in page.content()
+          and "MOCKTG-SECRET" not in page.content())
+    st0 = http_json(args.mock_state)
+    ids["tg0"] = len(st0["telegram_messages"])
+    ids["ntfy0"] = len(st0["ntfy_messages"])
+    check("Benachrichtigungen: Testnachricht im Mock angekommen",
+          ids["tg0"] >= 1 and ids["ntfy0"] >= 1 and "Testnachricht" in st0["telegram_messages"][-1]["text"])
     # Banner verschwindet nach Konfiguration
     page.goto(f"{base}/", wait_until="networkidle")
     page.wait_for_selector(".page-head h1")
@@ -123,13 +145,19 @@ def run_e2e(page, args, shots: Path) -> dict:
     page.wait_for_function("() => !document.querySelector('#new-feedback')?.value")
     check("Wizard: KI verbessern mit Feedback", "8 Einträge" in page.locator(".result-card").inner_text())
 
-    # Plan-Editor + Plan testen
+    # Plan-Editor + Plan testen + bearbeitetes JSON übernehmen
     page.locator("details.plan-json summary").click()
     page.get_by_role("button", name="Plan testen").click()
     page.get_by_text("Plan funktioniert: 8 Einträge").wait_for(timeout=15000)
     check("Wizard: Plan testen funktioniert", True)
-
+    edited_plan = json.loads(page.locator(".plan-json textarea").input_value())
+    edited_plan["wait_ms"] = 777
+    page.locator(".plan-json textarea").fill(json.dumps(edited_plan, ensure_ascii=False, indent=2))
     page.get_by_role("button", name="Weiter zu Zeitplan").click()
+    page.wait_for_selector("#new-name", timeout=15000)
+    check("Wizard: bearbeitetes Plan-JSON wird beim Weitergehen übernommen", page.locator("#new-name").is_visible())
+    check("Wizard: Benachrichtigungs-Checkbox standardmäßig aktiv", page.locator("#new-notify").is_checked())
+
     page.fill("#new-name", "Beispiel-Shop Preise")
     page.select_option("#new-cron", "0 6 * * *")
     page.get_by_role("button", name="Scraper speichern").click()
@@ -137,6 +165,10 @@ def run_e2e(page, args, shots: Path) -> dict:
     page.get_by_role("heading", name="Beispiel-Shop Preise").wait_for(timeout=10000)
     ids["shop_job"] = int(page.url.rstrip("/").split("/")[-1])
     check("Job: gespeichert und Detailseite geöffnet", ids["shop_job"] > 0)
+    saved_job = http_json(f"{base}/api/jobs/{ids['shop_job']}")
+    check("Wizard: bearbeiteter Plan (wait_ms=777) + notify=true gespeichert",
+          saved_job["plan"]["wait_ms"] == 777 and saved_job["notify"] is True,
+          f"wait_ms={saved_job['plan'].get('wait_ms')} notify={saved_job.get('notify')}")
     detail_text = page.locator(".detail-meta").inner_text()
     check("Job: Zeitplan Täglich 06:00 angezeigt", "Täglich um 06:00" in detail_text)
 
@@ -146,6 +178,9 @@ def run_e2e(page, args, shots: Path) -> dict:
     page.wait_for_selector(".data-table")
     table_text = page.locator(".run-card .data-table").inner_text()
     check("Lauf 1: 8 Einträge mit Produkt und Preis", "Kaffeemaschine Barista Pro" in table_text and "8 Einträge" in page.locator(".run-card").inner_text())
+    st1 = http_json(args.mock_state)
+    check("Benachrichtigungen: Erstlauf meldet nichts",
+          len(st1["telegram_messages"]) == ids["tg0"] and len(st1["ntfy_messages"]) == ids["ntfy0"])
 
     # 4) Preis ändern, Lauf 2 → Diff
     http_json(args.mock_control, "POST", {"coffee_price": "1.249,00 €"})
@@ -159,6 +194,16 @@ def run_e2e(page, args, shots: Path) -> dict:
     check("Lauf 2: Diff zeigt alt → neu", "1.299" in diff_text and "1.249" in diff_text)
     run_text = page.locator(".run-card").inner_text()
     check("Lauf 2: Tabelle zeigt neuen Preis", "1.249" in run_text)
+    st2 = http_json(args.mock_state)
+    tg_new = st2["telegram_messages"][ids["tg0"]:]
+    ntfy_new = st2["ntfy_messages"][ids["ntfy0"]:]
+    tg_text = tg_new[-1]["text"] if tg_new else ""
+    check("Benachrichtigungen: Preisänderung löst Telegram + ntfy aus",
+          len(tg_new) == 1 and len(ntfy_new) == 1
+          and "geändert" in tg_text and "Kaffeemaschine Barista Pro" in tg_text and "1.249" in tg_text,
+          tg_text[:200])
+    check("Benachrichtigungen: Telegram-Chat-ID + ntfy-Topic korrekt",
+          tg_new and tg_new[0]["chat_id"] == "-100999" and ntfy_new and ntfy_new[0]["topic"] == "scrapewacht-test")
 
     # 5) Export (API + Links in der UI)
     runs = http_json(f"{base}/api/jobs/{ids['shop_job']}/runs")
@@ -189,6 +234,14 @@ def run_e2e(page, args, shots: Path) -> dict:
     ai_details.get_by_role("button", name="Verwerfen").click()
     check("Job: KI-Vorschlag verworfen", ai_details.get_by_text("Als Plan übernehmen").count() == 0)
 
+    # Benachrichtigungen pro Job stummschalten/aktivieren
+    page.get_by_role("button", name="Meldet").click()
+    page.get_by_text("stummgeschaltet").wait_for(timeout=8000)
+    check("Job: Benachrichtigungen stummgeschaltet", page.get_by_role("button", name="Stumm").count() == 1)
+    page.get_by_role("button", name="Stumm").click()
+    page.get_by_text("aktiviert.").wait_for(timeout=8000)
+    check("Job: Benachrichtigungen wieder aktiviert", page.get_by_role("button", name="Meldet").count() == 1)
+
     # 8) Zweiter Job: News
     page.goto(f"{base}/neu", wait_until="networkidle")
     page.fill("#new-url", "https://news.example/energie")
@@ -207,6 +260,9 @@ def run_e2e(page, args, shots: Path) -> dict:
     page.locator(".run-title h2", has_text=re.compile(r"Lauf #\d+")).wait_for(timeout=30000)
     page.wait_for_selector(".run-card .data-table")
     check("News-Job: Lauf mit 5 Einträgen", "5 Einträge" in page.locator(".run-card").inner_text())
+    st3 = http_json(args.mock_state)
+    check("Benachrichtigungen: Erstlauf News meldet nichts",
+          len(st3["telegram_messages"]) == ids["tg0"] + 1 and len(st3["ntfy_messages"]) == ids["ntfy0"] + 1)
 
     # 9) Dashboard
     page.goto(f"{base}/", wait_until="networkidle")
@@ -217,16 +273,36 @@ def run_e2e(page, args, shots: Path) -> dict:
     check("Dashboard: Statistiken (2 Scraper)", "Scraper" in dash_text and dash_text.count("Beispiel-Shop Preise") >= 1)
     check("Dashboard: Diff-Chips beim Shop-Job", "~1 geändert" in page.locator(".job-list").inner_text())
 
-    # 10) Löschen mit Bestätigung (temporärer Job per API)
-    plan = http_json(f"{base}/api/jobs/{ids['shop_job']}")["plan"]
+    # 10) Leer-Lauf: Warnung + Diagnose-Screenshot, danach Löschen mit Bestätigung
+    empty_plan = {
+        "item_selector": ".gibtsnicht",
+        "fields": [{"name": "titel", "selector": "h1", "attr": "text", "type": "text"}],
+        "key_field": "titel",
+    }
     temp = http_json(
         f"{base}/api/jobs",
         "POST",
-        {"name": "Wegwerf-Test", "url": "https://shop.example/temp", "goal": "Test", "plan": plan, "cron": ""},
+        {"name": "Wegwerf-Test", "url": "https://shop.example/leer", "goal": "Test", "plan": empty_plan, "cron": ""},
     )
+    temp_run = http_json(f"{base}/api/jobs/{temp['id']}/run", "POST")
+    check("Lauf ohne Einträge: Warnung + Diagnose-Screenshot",
+          temp_run["status"] == "ok" and temp_run["item_count"] == 0
+          and temp_run["has_screenshot"] is True
+          and any("0 Elemente" in w for w in temp_run["warnings"])
+          and str(temp_run.get("screenshot", "")).startswith("run-"),
+          str(temp_run)[:200])
     page.reload(wait_until="networkidle")
     page.get_by_text("Wegwerf-Test").click()
     page.wait_for_url(f"**/job/{temp['id']}", timeout=15000)
+    page.wait_for_selector(".run-card")
+    check("UI: Warnungen bei leerem Lauf sichtbar", "0 Elemente" in page.locator(".run-warnings").inner_text())
+    page.locator("details.screenshot-box summary").click()
+    page.wait_for_function(
+        "() => { const i = document.querySelector('.run-screenshot'); return !!(i && i.complete && i.naturalWidth > 0); }",
+        timeout=10000,
+    )
+    width = page.evaluate("() => document.querySelector('.run-screenshot').naturalWidth")
+    check("UI: Diagnose-Screenshot lädt", width > 0, f"naturalWidth={width}")
     page.get_by_role("button", name="Scraper löschen").click()
     page.get_by_role("dialog").wait_for(timeout=5000)
     page.get_by_role("button", name="Endgültig löschen").click()
@@ -280,6 +356,7 @@ TOUCH_JS = r"""
   const bad = [];
   const sel = 'button, .btn, .nav-link, .bottom-link, summary, input, select, .chip-btn, .run-item, .back-link, .brand';
   for (const el of document.querySelectorAll(sel)) {
+    if (el.matches('input[type="checkbox"], input[type="radio"]')) continue; // Ziel ist die Label-Zeile (checkbox-row ≥ 44px)
     const style = getComputedStyle(el);
     if (style.display === 'none' || style.visibility === 'hidden') continue;
     const rect = el.getBoundingClientRect();
@@ -487,6 +564,8 @@ def main() -> int:
     parser.add_argument("--openrouter-key", default="sk-mock-12345678")
     parser.add_argument("--openrouter-model", default="mock/model-x")
     parser.add_argument("--mock-control", default="http://127.0.0.1:9911/_control")
+    parser.add_argument("--mock-state", default="http://127.0.0.1:9911/_state")
+    parser.add_argument("--notify-url", default="http://127.0.0.1:9911/ntfy")
     parser.add_argument("--shots", default="/tmp/scrapewacht-ui-shots")
     parser.add_argument("--save-previews", action="store_true")
     parser.add_argument("--skip-layout", action="store_true")

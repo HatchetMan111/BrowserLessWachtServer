@@ -1,5 +1,5 @@
 /* ScrapeWacht Service Worker – App-Shell offline, API nie cachen. */
-const CACHE = 'scrapewacht-shell-v1.0.0';
+const CACHE = 'scrapewacht-shell-v1.1.0';
 const SHELL = [
   '/',
   '/manifest.webmanifest',

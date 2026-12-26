@@ -127,3 +127,30 @@ async def test_connection(base_url: str, token: str) -> dict:
         "latency_ms": int((time.monotonic() - started) * 1000),
         "url": base_url,
     }
+
+
+async def screenshot(
+    base_url: str,
+    token: str,
+    target_url: str,
+    *,
+    wait_ms: int = 0,
+    wait_selector: str = "",
+    full_page: bool = False,
+    timeout: float | None = None,
+) -> bytes:
+    """Screenshot der Seite (PNG) als Diagnose, z.B. wenn ein Lauf 0 Einträge liefert."""
+    payload: dict = {
+        "url": target_url,
+        "options": {"type": "png", "fullPage": bool(full_page)},
+        "gotoOptions": {"waitUntil": "domcontentloaded", "timeout": 30000},
+        "bestAttempt": True,
+    }
+    if wait_ms and int(wait_ms) > 0:
+        payload["waitForTimeout"] = min(int(wait_ms), 15000)
+    if wait_selector:
+        payload["waitForSelector"] = {"selector": wait_selector, "timeout": 15000, "visible": False}
+    resp = await _post(base_url, token, "/screenshot", payload, timeout=timeout or config.HTTP_TIMEOUT_SECONDS)
+    if not resp.content:
+        raise BrowserlessError("Browserless lieferte keinen Screenshot.")
+    return resp.content

@@ -4,7 +4,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.1.0"
 APP_NAME = "ScrapeWacht"
 APP_SLUG = "scrapewacht"
 
@@ -35,3 +35,13 @@ MAX_ITEMS_HARD_LIMIT = 500
 MAX_ITEMS_DEFAULT = 200
 MAX_HTML_FOR_AI = 42000
 MAX_RUN_HISTORY_PER_JOB = 200
+
+# Benachrichtigungen (Telegram + ntfy) – Werte kommen aus DB (UI) oder Env als Fallback
+TELEGRAM_BASE_URL = os.environ.get("TELEGRAM_BASE_URL", "https://api.telegram.org").rstrip("/")
+ENV_TELEGRAM_BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+ENV_TELEGRAM_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+ENV_NTFY_URL = os.environ.get("NTFY_URL", "").strip()
+ENV_NTFY_TOPIC = os.environ.get("NTFY_TOPIC", "").strip()
+
+# Screenshots (Diagnose bei leeren Läufen)
+SCREENSHOT_DIR = Path(os.environ.get("SCRAPEWACHT_SCREENSHOTS", str(DATA_DIR / "screenshots")))

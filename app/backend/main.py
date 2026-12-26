@@ -20,6 +20,7 @@ import browserless
 import config
 import db
 import extract
+import notify
 import openrouter
 import runner
 import scheduler
@@ -102,6 +103,19 @@ def clean_browserless_url(value: str) -> str:
     return url
 
 
+def clean_ntfy_url(value: str) -> str:
+    url = settings_store.normalize_ntfy_url(value)
+    if not url:
+        return ""
+    parsed = urlparse(url)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise HTTPException(
+            status_code=400,
+            detail="ntfy-URL ungültig – z.B. https://ntfy.sh oder die URL deines ntfy-Servers angeben.",
+        )
+    return url
+
+
 def job_public(job: dict) -> dict:
     out = dict(job)
     out["next_run"] = scheduler.next_run_for(job["id"])
@@ -128,8 +142,13 @@ class SettingsUpdate(BaseModel):
     browserless_token: str | None = None
     openrouter_api_key: str | None = None
     openrouter_model: str | None = None
+    telegram_bot_token: str | None = None
+    telegram_chat_id: str | None = None
+    ntfy_url: str | None = None
+    ntfy_topic: str | None = None
     clear_browserless_token: bool = False
     clear_openrouter_api_key: bool = False
+    clear_telegram_bot_token: bool = False
 
 
 class JobCreate(BaseModel):
@@ -139,6 +158,7 @@ class JobCreate(BaseModel):
     plan: dict
     cron: str = ""
     enabled: bool = True
+    notify: bool = True
 
 
 class JobUpdate(BaseModel):
@@ -148,6 +168,7 @@ class JobUpdate(BaseModel):
     plan: dict | None = None
     cron: str | None = None
     enabled: bool | None = None
+    notify: bool | None = None
 
 
 class PreviewRequest(BaseModel):
@@ -205,13 +226,27 @@ def update_settings(body: SettingsUpdate) -> dict:
         b_url = clean_browserless_url(body.browserless_url)
     if body.openrouter_model is not None and len(body.openrouter_model) > 200:
         raise HTTPException(status_code=400, detail="Modellname ist zu lang.")
+    if body.telegram_bot_token is not None and len(body.telegram_bot_token) > 300:
+        raise HTTPException(status_code=400, detail="Telegram-Bot-Token ist zu lang.")
+    if body.telegram_chat_id is not None and len(body.telegram_chat_id) > 100:
+        raise HTTPException(status_code=400, detail="Telegram-Chat-ID ist zu lang.")
+    if body.ntfy_topic is not None and len(body.ntfy_topic) > 200:
+        raise HTTPException(status_code=400, detail="ntfy-Topic ist zu lang.")
+    ntfy_url = None
+    if body.ntfy_url is not None:
+        ntfy_url = clean_ntfy_url(body.ntfy_url)
     return settings_store.update(
         browserless_url=b_url,
         browserless_token=(body.browserless_token or "").strip() or None,
         openrouter_api_key=(body.openrouter_api_key or "").strip() or None,
         openrouter_model=body.openrouter_model,
+        telegram_bot_token=(body.telegram_bot_token or "").strip() or None,
+        telegram_chat_id=body.telegram_chat_id,
+        ntfy_url=ntfy_url,
+        ntfy_topic=body.ntfy_topic,
         clear_browserless_token=body.clear_browserless_token,
         clear_openrouter_api_key=body.clear_openrouter_api_key,
+        clear_telegram_bot_token=body.clear_telegram_bot_token,
     )
 
 
@@ -244,6 +279,20 @@ async def test_openrouter() -> dict:
         return {"ok": True, **result}
     except openrouter.OpenRouterError as exc:
         return {"ok": False, "error": str(exc)}
+
+
+@app.post("/api/settings/test/notify")
+async def test_notify() -> dict:
+    cfg = settings_store.runtime()
+    telegram_ready = bool(cfg.get("telegram_bot_token") and cfg.get("telegram_chat_id"))
+    ntfy_ready = bool(cfg.get("ntfy_url") and cfg.get("ntfy_topic"))
+    if not (telegram_ready or ntfy_ready):
+        raise HTTPException(
+            status_code=412,
+            detail="Keine Benachrichtigung konfiguriert – erst Telegram oder ntfy speichern.",
+        )
+    results = await notify.dispatch("🔔 ScrapeWacht Testnachricht – Benachrichtigungen funktionieren.")
+    return {"ok": any(item.get("ok") for item in results.values()), "results": results}
 
 
 @app.get("/api/models")
@@ -289,7 +338,7 @@ async def quick(body: QuickRequest) -> dict:
     if len(goal) < 3:
         raise HTTPException(status_code=400, detail="Bitte ein Ziel angeben (z.B. 'Alle Produkte und Preise').")
     try:
-        result = await runner.analyze(url, goal)
+        result = await runner.analyze(url, goal, limit=None)
     except Exception as exc:  # noqa: BLE001
         raise run_runner_error(exc) from exc
     if body.save:
@@ -314,7 +363,13 @@ def create_job(body: JobCreate) -> dict:
     cron = clean_cron(body.cron)
     plan = clean_plan(body.plan)
     job = db.create_job(
-        clean_name(body.name, url), url, (body.goal or "").strip(), plan, cron, body.enabled
+        clean_name(body.name, url),
+        url,
+        (body.goal or "").strip(),
+        plan,
+        cron,
+        body.enabled,
+        body.notify,
     )
     scheduler.sync_job(job)
     return job_public(job)
@@ -344,6 +399,8 @@ def get_job(job_id: int) -> dict:
             "error": last.get("error"),
             "trigger": last.get("trigger"),
             "diff": db._compact_diff(last.get("diff")),
+            "warnings": last.get("warnings", []),
+            "has_screenshot": last.get("has_screenshot", False),
         }
     return out
 
@@ -364,6 +421,8 @@ def update_job(job_id: int, body: JobUpdate) -> dict:
         updates["cron"] = clean_cron(body.cron)
     if body.enabled is not None:
         updates["enabled"] = bool(body.enabled)
+    if body.notify is not None:
+        updates["notify"] = bool(body.notify)
     job = db.update_job(job_id, **updates)
     scheduler.sync_job(job)
     return job_public(job)
@@ -416,6 +475,23 @@ def get_run(run_id: int) -> dict:
 def _safe_filename(value: str) -> str:
     slug = re.sub(r"[^a-zA-Z0-9_-]+", "-", (value or "job")).strip("-").lower()
     return slug[:50] or "job"
+
+
+@app.get("/api/runs/{run_id}/screenshot")
+def run_screenshot(run_id: int) -> Response:
+    run = db.get_run(run_id)
+    if not run or not run.get("screenshot"):
+        raise HTTPException(status_code=404, detail="Kein Screenshot für diesen Lauf.")
+    name = Path(str(run["screenshot"])).name
+    base = config.SCREENSHOT_DIR.resolve()
+    path = (base / name).resolve()
+    try:
+        path.relative_to(base)
+    except ValueError:
+        raise HTTPException(status_code=404, detail="Kein Screenshot für diesen Lauf.") from None
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="Screenshot-Datei nicht gefunden.")
+    return FileResponse(path, media_type="image/png", headers={"Cache-Control": "no-cache"})
 
 
 @app.get("/api/runs/{run_id}/export")
@@ -484,6 +560,9 @@ def serve_frontend(path: str) -> Response:
             if path.endswith(".webmanifest"):
                 media_type = "application/manifest+json"
             return FileResponse(candidate, headers=headers, media_type=media_type)
+        if "." in Path(path).name:
+            # Fehlende Assets (z.B. altes JS-Bundle) als 404 beantworten, nicht mit index.html
+            raise HTTPException(status_code=404, detail="Not Found")
     index = dist / "index.html"
     if not index.is_file():
         raise HTTPException(

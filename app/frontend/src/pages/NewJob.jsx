@@ -32,6 +32,7 @@ export default function NewJob({ settings }) {
   const [name, setName] = useState('')
   const [cronChoice, setCronChoice] = useState('')
   const [customCron, setCustomCron] = useState('')
+  const [notify, setNotify] = useState(true)
   const [saving, setSaving] = useState(false)
 
   const configured = Boolean(settings?.browserless_configured && settings?.openrouter_configured)
@@ -101,6 +102,40 @@ export default function NewJob({ settings }) {
     }
   }
 
+  async function goToDetails() {
+    let parsed
+    try {
+      parsed = JSON.parse(planText)
+    } catch {
+      setPlanMsg({ type: 'error', text: 'Plan ist kein gültiges JSON – bitte korrigieren oder „Plan testen“ nutzen.' })
+      return
+    }
+    if (JSON.stringify(parsed) === JSON.stringify(preview.plan)) {
+      setStep('details')
+      return
+    }
+    setTestingPlan(true)
+    setPlanMsg(null)
+    try {
+      const res = await api.extract({ url: url.trim(), plan: parsed })
+      setPreview((prev) => ({
+        ...prev,
+        plan: res.plan,
+        items: res.items,
+        item_count: res.item_count,
+        total_found: res.total_found,
+        warnings: res.warnings,
+      }))
+      setPlanText(JSON.stringify(res.plan, null, 2))
+      setPlanMsg({ type: 'ok', text: `Plan übernommen: ${res.item_count} Einträge.` })
+      setStep('details')
+    } catch (err) {
+      setPlanMsg({ type: 'error', text: err.message })
+    } finally {
+      setTestingPlan(false)
+    }
+  }
+
   async function save() {
     const cron = cronChoice === 'custom' ? customCron.trim() : cronChoice
     if (cronChoice === 'custom' && !cron) {
@@ -116,6 +151,7 @@ export default function NewJob({ settings }) {
         goal: goal.trim(),
         plan: preview.plan,
         cron,
+        notify,
       })
       navigate(`/job/${job.id}`)
     } catch (err) {
@@ -297,8 +333,9 @@ export default function NewJob({ settings }) {
             <button type="button" className="btn btn-ghost" onClick={() => setStep('form')} disabled={loading}>
               <Icon name="arrowLeft" size={16} /> Zurück
             </button>
-            <button type="button" className="btn btn-primary" onClick={() => setStep('details')}>
-              Weiter zu Zeitplan <Icon name="arrowRight" size={16} />
+            <button type="button" className="btn btn-primary" onClick={goToDetails} disabled={testingPlan || loading}>
+              {testingPlan ? <Spinner size={16} /> : <Icon name="arrowRight" size={16} />}
+              {testingPlan ? 'Prüfe Plan …' : 'Weiter zu Zeitplan'}
             </button>
           </div>
         </>
@@ -337,6 +374,19 @@ export default function NewJob({ settings }) {
               />
             </Field>
           )}
+          <label className="checkbox-row" htmlFor="new-notify">
+            <input
+              id="new-notify"
+              type="checkbox"
+              checked={notify}
+              onChange={(e) => setNotify(e.target.checked)}
+              disabled={saving}
+            />
+            <span>
+              Bei Änderungen und Fehlern benachrichtigen
+              <small>Telegram / ntfy – Kanäle in den Einstellungen hinterlegen. Ohne Kanäle passiert nichts.</small>
+            </span>
+          </label>
           <div className="plan-summary-box">
             <div><span className="muted">URL:</span> {url}</div>
             <div><span className="muted">Ziel:</span> {goal}</div>

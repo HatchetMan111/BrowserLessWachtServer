@@ -22,6 +22,7 @@ CREATE TABLE IF NOT EXISTS jobs (
     plan_json   TEXT NOT NULL,
     cron        TEXT NOT NULL DEFAULT '',
     enabled     INTEGER NOT NULL DEFAULT 1,
+    notify      INTEGER NOT NULL DEFAULT 1,
     created_at  TEXT NOT NULL,
     updated_at  TEXT NOT NULL,
     last_run_id INTEGER
@@ -39,6 +40,8 @@ CREATE TABLE IF NOT EXISTS runs (
     item_count  INTEGER,
     data_json   TEXT,
     diff_json   TEXT,
+    warnings_json TEXT,
+    screenshot  TEXT,
     http_status INTEGER,
     final_url   TEXT
 );
@@ -60,11 +63,28 @@ def connect() -> sqlite3.Connection:
     return conn
 
 
+def _columns(conn: sqlite3.Connection, table: str) -> set[str]:
+    return {row[1] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+
+
+def _migrate(conn: sqlite3.Connection) -> None:
+    """Bestehende Datenbanken (v1.0.0) um neue Spalten erweitern – idempotent."""
+    job_cols = _columns(conn, "jobs")
+    if "notify" not in job_cols:
+        conn.execute("ALTER TABLE jobs ADD COLUMN notify INTEGER NOT NULL DEFAULT 1")
+    run_cols = _columns(conn, "runs")
+    if "warnings_json" not in run_cols:
+        conn.execute("ALTER TABLE runs ADD COLUMN warnings_json TEXT")
+    if "screenshot" not in run_cols:
+        conn.execute("ALTER TABLE runs ADD COLUMN screenshot TEXT")
+
+
 def init_db() -> None:
     conn = connect()
     try:
         conn.execute("PRAGMA journal_mode = WAL")
         conn.executescript(SCHEMA)
+        _migrate(conn)
         conn.commit()
     finally:
         conn.close()
@@ -120,19 +140,29 @@ def _job_from_row(row: sqlite3.Row) -> dict[str, Any]:
     except (TypeError, ValueError):
         job["plan"] = {}
     job["enabled"] = bool(job.get("enabled"))
+    job["notify"] = bool(job.get("notify", 1))
     return job
 
 
 def create_job(
-    name: str, url: str, goal: str, plan: dict, cron: str = "", enabled: bool = True
+    name: str,
+    url: str,
+    goal: str,
+    plan: dict,
+    cron: str = "",
+    enabled: bool = True,
+    notify: bool = True,
 ) -> dict:
     now = now_iso()
     conn = connect()
     try:
         cur = conn.execute(
-            "INSERT INTO jobs(name, url, goal, plan_json, cron, enabled, created_at, updated_at) "
-            "VALUES(?, ?, ?, ?, ?, ?, ?, ?)",
-            (name, url, goal, json.dumps(plan, ensure_ascii=False), cron, 1 if enabled else 0, now, now),
+            "INSERT INTO jobs(name, url, goal, plan_json, cron, enabled, notify, created_at, updated_at) "
+            "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                name, url, goal, json.dumps(plan, ensure_ascii=False), cron,
+                1 if enabled else 0, 1 if notify else 0, now, now,
+            ),
         )
         conn.commit()
         job_id = cur.lastrowid
@@ -191,6 +221,7 @@ def list_jobs() -> list[dict]:
         except (TypeError, ValueError):
             data["plan"] = {}
         data["enabled"] = bool(data.get("enabled"))
+        data["notify"] = bool(data.get("notify", 1))
         jobs.append(data)
     return jobs
 
@@ -208,12 +239,13 @@ def _compact_diff(diff: dict | None) -> dict | None:
 
 
 def update_job(job_id: int, **fields: Any) -> dict | None:
-    allowed = {"name", "url", "goal", "cron", "enabled", "last_run_id"}
+    allowed = {"name", "url", "goal", "cron", "enabled", "last_run_id", "notify"}
     updates = {k: v for k, v in fields.items() if k in allowed}
     if "plan" in fields and fields["plan"] is not None:
         updates["plan_json"] = json.dumps(fields["plan"], ensure_ascii=False)
-    if "enabled" in updates:
-        updates["enabled"] = 1 if updates["enabled"] else 0
+    for flag in ("enabled", "notify"):
+        if flag in updates:
+            updates[flag] = 1 if updates[flag] else 0
     if not updates:
         return get_job(job_id)
     updates["updated_at"] = now_iso()
@@ -252,12 +284,19 @@ def _run_meta(row: sqlite3.Row) -> dict:
     data = dict(row)
     raw_diff = data.pop("diff_json", None)
     data.pop("data_json", None)
+    raw_warnings = data.pop("warnings_json", None)
+    screenshot = data.pop("screenshot", None)
     diff = None
     if raw_diff:
         try:
             diff = json.loads(raw_diff)
         except ValueError:
             diff = None
+    try:
+        data["warnings"] = json.loads(raw_warnings) if raw_warnings else []
+    except ValueError:
+        data["warnings"] = []
+    data["has_screenshot"] = bool(screenshot)
     data["diff"] = _compact_diff(diff)
     return data
 
@@ -266,6 +305,8 @@ def _run_full(row: sqlite3.Row) -> dict:
     data = dict(row)
     raw_data = data.pop("data_json", None)
     raw_diff = data.pop("diff_json", None)
+    raw_warnings = data.pop("warnings_json", None)
+    screenshot = data.pop("screenshot", None)
     try:
         data["data"] = json.loads(raw_data) if raw_data else []
     except ValueError:
@@ -274,6 +315,12 @@ def _run_full(row: sqlite3.Row) -> dict:
         data["diff"] = json.loads(raw_diff) if raw_diff else None
     except ValueError:
         data["diff"] = None
+    try:
+        data["warnings"] = json.loads(raw_warnings) if raw_warnings else []
+    except ValueError:
+        data["warnings"] = []
+    data["screenshot"] = screenshot or None
+    data["has_screenshot"] = bool(screenshot)
     return data
 
 
@@ -301,13 +348,15 @@ def finish_run(
     http_status: int | None = None,
     final_url: str | None = None,
     item_count: int | None = None,
+    warnings: list | None = None,
+    screenshot: str | None = None,
 ) -> None:
     conn = connect()
     try:
         conn.execute(
             "UPDATE runs SET finished_at = ?, status = ?, error = ?, duration_ms = ?, "
-            "item_count = ?, data_json = ?, diff_json = ?, http_status = ?, final_url = ? "
-            "WHERE id = ?",
+            "item_count = ?, data_json = ?, diff_json = ?, warnings_json = ?, screenshot = ?, "
+            "http_status = ?, final_url = ? WHERE id = ?",
             (
                 now_iso(),
                 status,
@@ -316,6 +365,8 @@ def finish_run(
                 item_count,
                 json.dumps(data, ensure_ascii=False) if data is not None else None,
                 json.dumps(diff, ensure_ascii=False) if diff is not None else None,
+                json.dumps(warnings, ensure_ascii=False) if warnings else None,
+                screenshot,
                 http_status,
                 final_url,
                 run_id,

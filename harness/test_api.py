@@ -14,6 +14,7 @@ sys.path.insert(0, str(ROOT / "app" / "backend"))
 
 _TMP = Path(tempfile.mkdtemp(prefix="scrapewacht-test-"))
 os.environ["SCRAPEWACHT_DB"] = str(_TMP / "test.db")
+os.environ["SCRAPEWACHT_SCREENSHOTS"] = str(_TMP / "screenshots")
 os.environ["SCRAPEWACHT_DIST"] = str(ROOT / "app" / "frontend" / "dist")
 os.environ.setdefault("OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1")
 
@@ -21,9 +22,11 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 import ai_plan  # noqa: E402
 import browserless  # noqa: E402
+import config  # noqa: E402
 import db  # noqa: E402
 import extract  # noqa: E402
 import main as app_main  # noqa: E402
+import notify  # noqa: E402
 import openrouter  # noqa: E402
 import scheduler  # noqa: E402
 import settings_store  # noqa: E402
@@ -704,4 +707,292 @@ def test_frontend_serving(client):
     deep = client.get("/job/123")
     assert deep.status_code == 200 and "text/html" in deep.headers["content-type"]
     assert client.get("/api/gibtsnicht").status_code == 404
+    assert client.get("/assets/gibtsnicht.js").status_code == 404
+    assert client.get("/icons/gibtsnicht.png").status_code == 404
     assert client.get("/%2e%2e/%2e%2e/app/backend/main.py").status_code == 404
+
+
+# ── Benachrichtigungen, Warnings, Screenshot, Limits, Migration ──────────────
+
+def test_notifications_settings_and_test_endpoint(client, monkeypatch):
+    assert client.post("/api/settings/test/notify").status_code == 412
+    data = client.put(
+        "/api/settings",
+        json={
+            "telegram_bot_token": "123456:ABCDEF-test",
+            "telegram_chat_id": "-100999",
+            "ntfy_url": "https://ntfy.example/",
+            "ntfy_topic": "mein-topic",
+        },
+    ).json()
+    assert data["telegram_configured"] is True and data["ntfy_configured"] is True
+    assert data["notifications_configured"] is True
+    assert data["telegram_bot_token_set"] is True
+    assert data["telegram_chat_id"] == "-100999"
+    assert data["ntfy_url"] == "https://ntfy.example"
+    assert data["ntfy_topic"] == "mein-topic"
+    assert data["telegram_bot_token_hint"] == "…test"
+    dumped = json.dumps(data)
+    assert "ABCDEF-test" not in dumped and "mein-topic" in dumped
+
+    assert client.put("/api/settings", json={"ntfy_url": "ftp://x"}).status_code == 400
+    assert client.put("/api/settings", json={"ntfy_url": "kein-url"}).status_code == 400
+
+    sent = {}
+
+    async def fake_tg(base_url, token, chat_id, text):
+        sent["telegram"] = {"base_url": base_url, "token": token, "chat_id": chat_id, "text": text}
+
+    async def fake_ntfy(base_url, topic, text):
+        sent["ntfy"] = {"base_url": base_url, "topic": topic, "text": text}
+
+    monkeypatch.setattr(notify, "send_telegram", fake_tg)
+    monkeypatch.setattr(notify, "send_ntfy", fake_ntfy)
+    res = client.post("/api/settings/test/notify").json()
+    assert res["ok"] is True
+    assert res["results"]["telegram"] == {"ok": True} and res["results"]["ntfy"] == {"ok": True}
+    assert "Testnachricht" in sent["telegram"]["text"] and "Testnachricht" in sent["ntfy"]["text"]
+    assert sent["telegram"]["base_url"] == config.TELEGRAM_BASE_URL
+    assert sent["telegram"]["token"] == "123456:ABCDEF-test" and sent["telegram"]["chat_id"] == "-100999"
+    assert sent["ntfy"] == {"base_url": "https://ntfy.example", "topic": "mein-topic", "text": sent["ntfy"]["text"]}
+
+    async def fail_tg(*args, **kwargs):
+        raise notify.NotifyError("Telegram down")
+
+    monkeypatch.setattr(notify, "send_telegram", fail_tg)
+    res2 = client.post("/api/settings/test/notify").json()
+    assert res2["ok"] is True
+    assert res2["results"]["telegram"] == {"ok": False, "error": "Telegram down"}
+    assert res2["results"]["ntfy"]["ok"] is True
+
+    cleared = client.put(
+        "/api/settings",
+        json={"clear_telegram_bot_token": True, "ntfy_url": "", "ntfy_topic": ""},
+    ).json()
+    assert cleared["telegram_configured"] is False
+    assert cleared["ntfy_configured"] is False
+    assert cleared["notifications_configured"] is False
+    assert client.post("/api/settings/test/notify").status_code == 412
+
+
+def test_notifications_on_changes_errors_and_toggle(client, monkeypatch):
+    configure_settings(client)
+    client.put(
+        "/api/settings",
+        json={
+            "telegram_bot_token": "tok-12345678",
+            "telegram_chat_id": "42",
+            "ntfy_url": "https://ntfy.example",
+            "ntfy_topic": "wacht",
+        },
+    )
+    sent: list[tuple[str, str]] = []
+
+    async def fake_tg(base_url, token, chat_id, text):
+        sent.append(("telegram", text))
+
+    async def fake_ntfy(base_url, topic, text):
+        sent.append(("ntfy", text))
+
+    monkeypatch.setattr(notify, "send_telegram", fake_tg)
+    monkeypatch.setattr(notify, "send_ntfy", fake_ntfy)
+
+    state = {"html": shop_html()}
+    monkeypatch.setattr(browserless, "fetch_content", fake_fetch(state))
+    job = create_job(client).json()
+    assert job["notify"] is True
+
+    r1 = client.post(f"/api/jobs/{job['id']}/run").json()
+    assert r1["status"] == "ok" and sent == []  # Erstlauf: kein Alarm
+
+    state["html"] = shop_html(
+        prices={"Kaffeemaschine": "1.249,00 €", "Wasserkocher": "89,90 €", "Toaster": "12.50 €"}
+    )
+    r2 = client.post(f"/api/jobs/{job['id']}/run").json()
+    assert r2["diff"]["changed_count"] == 1
+    assert [channel for channel, _ in sent] == ["telegram", "ntfy"]
+    msg = sent[0][1]
+    assert "Shop Preise" in msg and "1 geändert" in msg
+    assert "Kaffeemaschine" in msg and "1.299" in msg and "1.249" in msg
+
+    sent.clear()
+    r3 = client.post(f"/api/jobs/{job['id']}/run").json()
+    assert r3["diff"]["changed_count"] == 0 and sent == []
+
+    assert client.patch(f"/api/jobs/{job['id']}", json={"notify": False}).json()["notify"] is False
+    state["html"] = shop_html(
+        prices={"Kaffeemaschine": "1.199,00 €", "Wasserkocher": "89,90 €", "Toaster": "12.50 €"}
+    )
+    r4 = client.post(f"/api/jobs/{job['id']}/run").json()
+    assert r4["diff"]["changed_count"] == 1 and sent == []
+    client.patch(f"/api/jobs/{job['id']}", json={"notify": True})
+
+    async def failing(*args, **kwargs):
+        raise browserless.BrowserlessError("Browserless weg")
+
+    monkeypatch.setattr(browserless, "fetch_content", failing)
+    r5 = client.post(f"/api/jobs/{job['id']}/run").json()
+    assert r5["status"] == "error"
+    assert len(sent) == 2
+    assert "fehlgeschlagen" in sent[0][1] and "Browserless weg" in sent[0][1]
+
+    # Versandfehler kippt den Lauf nicht; der andere Kanal wird weiter bedient
+    sent.clear()
+
+    async def tg_fail(*args, **kwargs):
+        raise notify.NotifyError("Telegram down")
+
+    monkeypatch.setattr(notify, "send_telegram", tg_fail)
+    monkeypatch.setattr(browserless, "fetch_content", fake_fetch(state))
+    state["html"] = shop_html(
+        prices={"Kaffeemaschine": "1.149,00 €", "Wasserkocher": "89,90 €", "Toaster": "12.50 €"}
+    )
+    r6 = client.post(f"/api/jobs/{job['id']}/run").json()
+    assert r6["status"] == "ok" and r6["diff"]["changed_count"] == 1
+    assert [channel for channel, _ in sent] == ["ntfy"]
+
+
+def test_empty_run_warnings_and_diagnostic_screenshot(client, monkeypatch):
+    configure_settings(client)
+    shot_calls: list[str] = []
+
+    async def fake_shot(base_url, token, target_url, *, wait_ms=0, wait_selector="", full_page=False, timeout=None):
+        shot_calls.append(target_url)
+        return b"\x89PNG\r\n\x1a\nFAKE-SCREENSHOT"
+
+    monkeypatch.setattr(browserless, "screenshot", fake_shot)
+    state = {"html": SHOP_PAGE, "final_url": "https://shop.example/produkte", "http_status": 503}
+
+    async def fake_fetch(base_url, token, target_url, *, wait_ms=0, wait_selector="", timeout=None):
+        return dict(state)
+
+    monkeypatch.setattr(browserless, "fetch_content", fake_fetch)
+    plan = {**SHOP_PLAN, "item_selector": ".gibtsnicht"}
+    job = create_job(client, plan=plan).json()
+
+    run = client.post(f"/api/jobs/{job['id']}/run").json()
+    assert run["status"] == "ok"
+    assert run["item_count"] == 0
+    assert run["has_screenshot"] is True
+    assert run["screenshot"] == f"run-{run['id']}.png"
+    assert any("0 Elemente" in w for w in run["warnings"])
+    assert any("HTTP 503" in w for w in run["warnings"])
+    assert shot_calls == ["https://shop.example/produkte"]
+    path = config.SCREENSHOT_DIR / run["screenshot"]
+    assert path.is_file() and path.read_bytes().startswith(b"\x89PNG")
+
+    img = client.get(f"/api/runs/{run['id']}/screenshot")
+    assert img.status_code == 200
+    assert img.headers["content-type"] == "image/png"
+    assert img.content.startswith(b"\x89PNG")
+    assert client.get("/api/runs/99999/screenshot").status_code == 404
+
+    job_detail = client.get(f"/api/jobs/{job['id']}").json()
+    assert job_detail["last_run"]["has_screenshot"] is True
+    runs = client.get(f"/api/jobs/{job['id']}/runs").json()
+    assert runs[0]["has_screenshot"] is True and runs[0]["warnings"]
+
+    # Erfolgreicher Lauf: kein Screenshot, keine Warnungen
+    async def ok_fetch(base_url, token, target_url, *, wait_ms=0, wait_selector="", timeout=None):
+        return {"html": SHOP_PAGE, "final_url": target_url, "http_status": 200}
+
+    monkeypatch.setattr(browserless, "fetch_content", ok_fetch)
+    job2 = create_job(client, name="OK", plan=SHOP_PLAN).json()
+    shot_calls.clear()
+    run2 = client.post(f"/api/jobs/{job2['id']}/run").json()
+    assert run2["status"] == "ok" and run2["item_count"] == 3
+    assert run2["has_screenshot"] is False and run2["screenshot"] is None
+    assert run2["warnings"] == []
+    assert shot_calls == []
+    assert client.get(f"/api/runs/{run2['id']}/screenshot").status_code == 404
+
+
+def test_quick_returns_all_items_preview_limits(client, monkeypatch):
+    configure_settings(client)
+    prices = {f"Produkt {i:02d}": f"{10 + i},00 €" for i in range(70)}
+    html = shop_html(prices=prices)
+    monkeypatch.setattr(browserless, "fetch_content", fake_fetch({"html": html}))
+    fake_generate, _ = _mock_ai(dict(SHOP_PLAN))
+    monkeypatch.setattr(ai_plan, "generate_plan", fake_generate)
+
+    quick = client.post("/api/quick", json={"url": "https://shop.example", "goal": "Alle Preise"}).json()
+    assert quick["item_count"] == 70 and len(quick["items"]) == 70
+    preview = client.post("/api/preview", json={"url": "https://shop.example", "goal": "Alle Preise"}).json()
+    assert preview["item_count"] == 70 and len(preview["items"]) == 60
+
+
+def test_preview_retries_invalid_plan_and_stops_on_problem(client, monkeypatch):
+    configure_settings(client)
+    monkeypatch.setattr(browserless, "fetch_content", fake_fetch({"html": SHOP_PAGE}))
+    calls: list[str] = []
+
+    async def fake_generate(html, url, goal, *, api_key, model, feedback="", previous_plan=None, max_html_chars=None):
+        calls.append(feedback)
+        if len(calls) == 1:
+            raise extract.PlanError("ungültiger CSS-Selektor 'div['")
+        return {
+            "plan": dict(SHOP_PLAN),
+            "meta": {"model": model, "usage": {}, "html_chars": 10, "ai_summary": "ok"},
+        }
+
+    monkeypatch.setattr(ai_plan, "generate_plan", fake_generate)
+    resp = client.post("/api/preview", json={"url": "https://shop.example", "goal": "Preise"})
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["attempts"] == 2 and data["item_count"] == 3
+    assert "ungültig" in calls[1]
+
+    calls2: list[int] = []
+
+    async def problem_generate(*args, **kwargs):
+        calls2.append(1)
+        raise ai_plan.PlanProblem("Captcha erkannt")
+
+    monkeypatch.setattr(ai_plan, "generate_plan", problem_generate)
+    resp2 = client.post("/api/preview", json={"url": "https://shop.example", "goal": "Preise"})
+    assert resp2.status_code == 422 and "Captcha" in resp2.json()["detail"]
+    assert len(calls2) == 1
+
+
+def test_job_notify_flag(client):
+    j1 = create_job(client, name="Standard").json()
+    assert j1["notify"] is True
+    j2 = create_job(client, name="Stumm", notify=False).json()
+    assert j2["notify"] is False
+    patched = client.patch(f"/api/jobs/{j2['id']}", json={"notify": True}).json()
+    assert patched["notify"] is True
+    listed = {j["id"]: j for j in client.get("/api/jobs").json()}
+    assert listed[j2["id"]]["notify"] is True and listed[j1["id"]]["notify"] is True
+
+
+def test_db_migration_from_v1_schema(tmp_path):
+    import sqlite3
+
+    path = tmp_path / "old.db"
+    conn = sqlite3.connect(path)
+    conn.executescript(
+        """
+        CREATE TABLE jobs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, url TEXT NOT NULL,
+            goal TEXT NOT NULL DEFAULT '', plan_json TEXT NOT NULL, cron TEXT NOT NULL DEFAULT '',
+            enabled INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+            last_run_id INTEGER
+        );
+        CREATE TABLE runs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, job_id INTEGER NOT NULL, started_at TEXT NOT NULL,
+            finished_at TEXT, status TEXT NOT NULL, trigger TEXT NOT NULL DEFAULT 'manual',
+            error TEXT, duration_ms INTEGER, item_count INTEGER, data_json TEXT, diff_json TEXT,
+            http_status INTEGER, final_url TEXT
+        );
+        INSERT INTO jobs(name, url, plan_json, created_at, updated_at)
+        VALUES ('Alt', 'https://x', '{}', 't', 't');
+        """
+    )
+    assert "notify" not in db._columns(conn, "jobs")
+    db._migrate(conn)
+    conn.commit()
+    assert "notify" in db._columns(conn, "jobs")
+    assert {"warnings_json", "screenshot"} <= db._columns(conn, "runs")
+    assert conn.execute("SELECT notify FROM jobs WHERE name='Alt'").fetchone()[0] == 1
+    db._migrate(conn)  # idempotent
+    conn.close()

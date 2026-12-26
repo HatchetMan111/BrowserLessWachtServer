@@ -6,6 +6,8 @@ installierbar mit **einem Einzeiler** im Stil der Proxmox VE Community Scripts.
 Seite angeben, in Klartext sagen, was du brauchst – die KI (OpenRouter) baut den Extraktionsplan
 mit CSS-Selektoren, Browserless rendert die Seite inklusive JavaScript, ScrapeWacht speichert die
 Daten, vergleicht sie mit dem vorherigen Lauf (Diff) und holt sie per Cron-Zeitplan automatisch neu.
+Bei Änderungen oder Fehlern schickt ScrapeWacht auf Wunsch eine Nachricht per **Telegram** oder **ntfy**;
+liefert ein Lauf 0 Einträge, gibt es automatisch einen **Diagnose-Screenshot** zur Fehlersuche.
 
 ![Vorschaubild der ScrapeWacht-Web-UI](docs/preview.png)
 
@@ -74,10 +76,20 @@ Die Werte bleiben im Container (SQLite) und werden in der UI nur maskiert angeze
    - Browserless rendert die Seite (`/content`), ScrapeWacht bereinigt das HTML (Scripts, Styles, Rausch-Knoten raus).
    - OpenRouter erzeugt einen **Extraktionsplan**: `item_selector`, `fields` (Name, CSS-Selektor, Attribut, Typ `text|price|number|url|html`), `key_field`, `wait_ms`, `wait_selector`.
    - Vorschau-Tabelle zeigt die ersten Einträge; mit Feedback („Preise fehlen“) fragt man die KI erneut; Plan-JSON ist editier- und testbar.
+   - Der Plan-JSON-Editor ist direkt testbar: „Weiter zu Zeitplan“ übernimmt Änderungen erst nach einem
+     Testlauf gegen die Seite (Fehler werden am Editor angezeigt, statt still einen kaputten Plan zu speichern).
 3. **Zeitplan** → Manuell, stündlich, alle 6 Stunden, täglich 06:00, wöchentlich oder eigener Cron-Ausdruck (5 Felder, Zeitzone Europe/Berlin).
 4. **Job-Detail** → „Jetzt holen“, Lauf-Historie, Datentabelle mit Suche, **Diff zum vorherigen Lauf**
-   (neu / entfernt / geändert, z. B. Preis alt → neu), CSV-/JSON-Export, Plan-Editor, KI-Plan neu erzeugen.
-5. **Dashboard** → alle Scraper mit letztem Status, Eintragszahl, Diff-Chips, nächstem Lauf; „Jetzt holen“ direkt aus der Übersicht.
+   (neu / entfernt / geändert, z. B. Preis alt → neu), CSV-/JSON-Export, Plan-Editor, KI-Plan neu erzeugen,
+   Schalter **„Meldet“ / „Stumm“** für Benachrichtigungen.
+5. **Benachrichtigungen** (optional, in den Einstellungen) → **Telegram** (Bot-Token + Chat-ID) und/oder **ntfy**
+   (Server-URL + Topic): Meldung bei Änderungen („1 geändert · Preis 1.299 → 1.249“) und bei fehlgeschlagenen Läufen.
+   Der erste Lauf eines Jobs meldet nichts (keine Basis zum Vergleichen), leere Änderungen ebenso wenig;
+   je Job abschaltbar. „Testnachricht senden“ prüft die konfigurierten Kanäle sofort.
+6. **Fehlersuche** → Liefert ein Lauf 0 Einträge, speichert ScrapeWacht automatisch einen **Diagnose-Screenshot**
+   der Seite (Ansicht im Job-Detail) und zeigt **Warnungen** direkt am Lauf an (z. B. HTTP 404, Selektor nicht gefunden,
+   Screenshot fehlgeschlagen).
+7. **Dashboard** → alle Scraper mit letztem Status, Eintragszahl, Diff-Chips, nächstem Lauf; „Jetzt holen“ direkt aus der Übersicht.
 
 ## 🔌 REST-API (für Agenten, Skripte, n8n …)
 
@@ -102,7 +114,8 @@ curl -X POST http://<CT-IP>:8799/api/jobs -H 'Content-Type: application/json' -d
   "url": "https://beispiel-shop.de/produkte",
   "goal": "Alle Produktnamen und Preise",
   "plan": { ... },
-  "cron": "0 6 * * *"
+  "cron": "0 6 * * *",
+  "notify": true
 }'
 
 # Job sofort ausführen (liefert den Lauf inkl. Daten + Diff zurück)
@@ -118,6 +131,7 @@ curl http://<CT-IP>:8799/api/jobs/1/latest
 | `GET /api/meta` | Version, Konfigstatus, Statistiken, Beispiel-Ziele |
 | `GET/PUT /api/settings` | Einstellungen lesen/speichern (Secrets maskiert) |
 | `POST /api/settings/test/browserless`, `POST /api/settings/test/openrouter` | Verbindung/Key testen |
+| `POST /api/settings/test/notify` | Testnachricht an alle konfigurierten Benachrichtigungskanäle (Telegram/ntfy); liefert Ergebnis pro Kanal |
 | `GET /api/models` | OpenRouter-Modellliste (`?refresh=true`) |
 | `POST /api/preview` | URL + Ziel → KI-Plan + Vorschau-Einträge (`feedback`, `previous_plan` für Verbesserungen) |
 | `POST /api/extract` | URL + fertiger Plan → Einträge (ohne KI) |
@@ -125,7 +139,8 @@ curl http://<CT-IP>:8799/api/jobs/1/latest
 | `GET/POST /api/jobs`, `GET/PATCH/DELETE /api/jobs/{id}` | Jobs verwalten |
 | `POST /api/jobs/{id}/run` | Job sofort ausführen (synchron, inkl. Ergebnis) |
 | `GET /api/jobs/{id}/runs`, `GET /api/jobs/{id}/latest` | Lauf-Historie / letzter Lauf |
-| `GET /api/runs/{id}`, `GET /api/runs/{id}/export?format=csv\|json` | Lauf-Details / Export |
+| `GET /api/runs/{id}`, `GET /api/runs/{id}/export?format=csv\|json` | Lauf-Details (inkl. `warnings`, `has_screenshot`) / Export |
+| `GET /api/runs/{id}/screenshot` | Diagnose-Screenshot eines leeren Laufs (PNG, `404` wenn keiner existiert) |
 | `GET /docs`, `GET /openapi.json` | Swagger-UI / OpenAPI |
 
 ### Plan-Schema (für eigene Pläne oder Agenten)
@@ -154,8 +169,10 @@ curl http://<CT-IP>:8799/api/jobs/1/latest
 ## 💾 Daten, Backup & Konfiguration
 
 - Alles liegt im Container unter `/opt/scrapewacht/data/scrapewacht.db` (SQLite: Einstellungen, Jobs, Läufe inkl. Daten und Diffs; max. 200 Läufe pro Job).
+- Diagnose-Screenshots liegen unter `/opt/scrapewacht/data/screenshots/run-<Lauf-ID>.png` (nur für Läufe mit 0 Einträgen, max. ein Bild pro Lauf).
 - `.env` unter `/opt/scrapewacht/.env` (Rechte `600`, Dienstuser `scrapewacht`) enthält Pfade/Port/Zeitzone – **Daten und `.env` bleiben bei `--update` erhalten**.
-- Optional lassen sich Keys auch per Umgebung setzen: `BROWSERLESS_URL`, `BROWSERLESS_TOKEN`, `OPENROUTER_API_KEY`, `OPENROUTER_MODEL`; Werte aus der UI haben Vorrang. Weitere Variablen: `SCRAPEWACHT_TZ`, `SCRAPEWACHT_HTTP_TIMEOUT` (Standard 60 s), `OPENROUTER_BASE_URL` (z. B. für einen eigenen Proxy).
+- Bestehende Datenbanken werden beim Start automatisch migriert (`jobs.notify`, `runs.warnings_json`, `runs.screenshot`); ein Backup vor dem Update ist trotzdem nie verkehrt.
+- Optional lassen sich Keys auch per Umgebung setzen: `BROWSERLESS_URL`, `BROWSERLESS_TOKEN`, `OPENROUTER_API_KEY`, `OPENROUTER_MODEL`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, `NTFY_URL`, `NTFY_TOPIC`; Werte aus der UI haben Vorrang. Weitere Variablen: `SCRAPEWACHT_TZ`, `SCRAPEWACHT_HTTP_TIMEOUT` (Standard 60 s), `OPENROUTER_BASE_URL` (z. B. für einen eigenen Proxy), `TELEGRAM_BASE_URL` (Standard `https://api.telegram.org`, für Proxys/Tests), `SCRAPEWACHT_SCREENSHOTS` (Standard `data/screenshots`).
 - Backup: `pct exec <CTID> -- tar czf - -C /opt/scrapewacht data > scrapewacht-backup.tgz` (oder Proxmox-Backup des Containers).
 
 ## 🔒 Sicherheit & Grenzen
@@ -172,8 +189,8 @@ curl http://<CT-IP>:8799/api/jobs/1/latest
 
 | Test | Ergebnis |
 |---|---|
-| Backend `pytest` (`harness/test_api.py`: Parser, Preis-Erkennung, Plan-Validierung, Extraktion, Diff, API, Scheduler, Export, Settings) | **28 passed** |
-| UI-E2E + Layout + PWA + Offline (`harness/ui_check.py`, Playwright, Mock-Stack) | **222 passed, 0 failed** – Mobile 320–430 px, Desktop 768–1920 px, Inputs ≥ 16 px, Touch-Ziele ≥ 40 px, :focus-visible, Manifest/Icons/Service Worker, Offline-Shell + klare Meldung |
+| Backend `pytest` (`harness/test_api.py`: Parser, Preis-Erkennung, Plan-Validierung, Extraktion, Diff, API, Scheduler, Export, Settings, Benachrichtigungen, Screenshot, Migration) | **35 passed** |
+| UI-E2E + Layout + PWA + Offline (`harness/ui_check.py`, Playwright, Mock-Stack) | **237 passed, 0 failed** – Mobile 320–430 px, Desktop 768–1920 px, Inputs ≥ 16 px, Touch-Ziele ≥ 40 px, :focus-visible, Manifest/Icons/Service Worker, Offline-Shell + klare Meldung, Benachrichtigungs-Einstellungen + Testnachricht + Telegram/ntfy-Meldung bei Änderung/Fehler, Notify-Schalter, Diagnose-Screenshot + Warnungen bei 0 Einträgen |
 | Mock-PVE-Harness (`harness/run.sh`: Install, Storage-Fallback, One-Liner-Formen, Update, Status, Uninstall, ERR-Trap, ID-Kollision …) | **75 Checks grün** |
 | `bash -n` + `shellcheck -S warning install/scrapewacht.sh` | grün |
 | Live-Test auf ProxSmartHome (26.12.2026) | **veröffentlichter GitHub-One-Liner** getestet: CT 112 `scrapewacht` @ 10.120.1.184:8799 – Install, Reboot, Update, Status, Uninstall, UI/PWA 19/19 grün (Details unten) |
@@ -193,14 +210,17 @@ curl http://<CT-IP>:8799/api/jobs/1/latest
 Reproduzieren (lokal, ohne echte Keys – Mock-Stack liefert Browserless- und OpenRouter-Antworten):
 
 ```bash
-# Terminal 1: Mock-Stack
+# Terminal 1: Mock-Stack (Browserless, OpenRouter, Screenshot, Telegram, ntfy)
 python3 harness/mock_stack.py --port 9911 &
 # Terminal 2: Backend mit Temp-DB
-SCRAPEWACHT_DATA=/tmp/sw SCRAPEWACHT_DB=/tmp/sw/ui.db SCRAPEWACHT_DIST=$PWD/app/frontend/dist \
-  OPENROUTER_BASE_URL=http://127.0.0.1:9911/v1 \
+SCRAPEWACHT_DATA=/tmp/sw SCRAPEWACHT_DB=/tmp/sw/ui.db SCRAPEWACHT_SCREENSHOTS=/tmp/sw/screenshots \
+  SCRAPEWACHT_DIST=$PWD/app/frontend/dist \
+  OPENROUTER_BASE_URL=http://127.0.0.1:9911/v1 TELEGRAM_BASE_URL=http://127.0.0.1:9911 \
   python3 -m uvicorn --app-dir app/backend main:app --port 8799 &
-# UI-Check inkl. Vorschaubilder
-python3 harness/ui_check.py --base http://127.0.0.1:8799 --save-previews
+# UI-Check inkl. Vorschaubilder (Mock-Stack auf 9911)
+python3 harness/ui_check.py --base http://127.0.0.1:8799 --save-previews \
+  --mock-control http://127.0.0.1:9911/_control --mock-state http://127.0.0.1:9911/_state \
+  --notify-url http://127.0.0.1:9911/ntfy
 # Backend-Tests (ohne globale pytest-Plugins)
 cd app/backend && PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python3 -m pytest
 # Installer-Harness
@@ -218,7 +238,7 @@ Ohne Netz zeigt die App die gecachte Shell + klare Meldung „Keine Verbindung z
 install/scrapewacht.sh      Host-Installer (Ziel des Einzeilers, Update/Status/Uninstall)
 deploy/scrapewacht.service  systemd-Unit
 app/backend/                FastAPI: main.py, db.py, extract.py, ai_plan.py, browserless.py,
-                            openrouter.py, runner.py, scheduler.py, settings_store.py, config.py
+                            openrouter.py, notify.py, runner.py, scheduler.py, settings_store.py, config.py
 app/frontend/               React/Vite-Frontend (src/, public/ inkl. Manifest + sw.js)
 app/frontend/dist/          vorgebautes Frontend (wird vom Backend ausgeliefert)
 harness/                    test_api.py, ui_check.py, mock_stack.py, run.sh (Mock-PVE), make_icons.py
@@ -231,7 +251,8 @@ docs/                       Vorschaubilder der Web-UI
 |---|---|
 | „Browserless hat den Token abgelehnt“ | Token aus `/opt/browserless_data/.env` im Browserless-Container kopieren; in Einstellungen neu speichern und „Verbindung testen“ |
 | Browserless nicht erreichbar | URL prüfen (mit `http://`, Port 3000), Netzwerk/Firewall zwischen den Containern |
-| KI liefert 0 Einträge / „Problem: …“ | Ziel konkreter formulieren, URL prüfen (richtige Unterseite?), in der Plan-Vorschau „KI verbessern“ mit Feedback nutzen oder Plan-JSON anpassen |
+| KI liefert 0 Einträge / „Problem: …“ | Ziel konkreter formulieren, URL prüfen (richtige Unterseite?), in der Plan-Vorschau „KI verbessern“ mit Feedback nutzen oder Plan-JSON anpassen. Bei Läufen mit 0 Einträgen zeigt das Job-Detail automatisch den Diagnose-Screenshot und die Warnungen des Laufs |
+| Keine Benachrichtigung angekommen | In den Einstellungen „Testnachricht senden“ nutzen (zeigt ✅/❌ je Kanal); der erste Lauf eines Jobs und Läufe ohne Änderung melden absichtlich nichts; im Job-Kopf muss „Meldet“ stehen (nicht „Stumm“) |
 | Seite lädt Daten verzögert | `wait_ms` (bis 15000) und/oder `wait_selector` (CSS-Selektor auf ein Datenelement) im Plan setzen |
 | Preise werden nicht als Zahl erkannt | `type: "price"` beim Feld setzen; Parser versteht `1.299,00 €`, `89,- €`, `€ 12.99`, `1,299.00` |
 | Neue Spalte fehlt im Diff | Plan speichern und einmal neu holen; `key_field` sollte stabil/eindeutig sein |

@@ -59,6 +59,7 @@ export const api = {
   saveSettings: (data) => request('/api/settings', json('PUT', data)),
   testBrowserless: () => request('/api/settings/test/browserless', { method: 'POST' }),
   testOpenrouter: () => request('/api/settings/test/openrouter', { method: 'POST' }),
+  testNotify: () => request('/api/settings/test/notify', { method: 'POST' }),
   models: (refresh = false) => request(`/api/models${refresh ? '?refresh=true' : ''}`),
 
   jobs: () => request('/api/jobs'),

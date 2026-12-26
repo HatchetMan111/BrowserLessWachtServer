@@ -112,7 +112,10 @@ async def test_key(api_key: str) -> dict:
     if not api_key:
         raise OpenRouterError("Kein OpenRouter-API-Key gespeichert.")
     resp = await _request("GET", f"{config.OPENROUTER_BASE_URL}/key", api_key=api_key, timeout=25)
-    data = resp.json() if resp.content else {}
+    try:
+        data = resp.json() if resp.content else {}
+    except ValueError:
+        data = {}
     info = data.get("data") if isinstance(data, dict) else {}
     if not isinstance(info, dict):
         info = {}

@@ -6,8 +6,10 @@ import time
 
 import ai_plan
 import browserless
+import config
 import db
 import extract
+import notify
 import settings_store
 
 
@@ -74,6 +76,22 @@ async def execute_job(job_id: int, trigger: str = "manual") -> dict:
         return await _execute_locked(job, trigger)
 
 
+async def _capture_diagnostic_screenshot(
+    b_url: str, b_token: str, job: dict, run_id: int, wait_ms: int, wait_selector: str
+) -> tuple[str | None, str | None]:
+    """Screenshot speichern, wenn ein Lauf 0 Einträge geliefert hat (Fehlersuche)."""
+    try:
+        png = await browserless.screenshot(
+            b_url, b_token, job["url"], wait_ms=wait_ms, wait_selector=wait_selector
+        )
+        name = f"run-{run_id}.png"
+        config.SCREENSHOT_DIR.mkdir(parents=True, exist_ok=True)
+        (config.SCREENSHOT_DIR / name).write_bytes(png)
+        return name, None
+    except Exception as exc:  # noqa: BLE001 – Diagnose darf den Lauf nicht kippen
+        return None, f"Diagnose-Screenshot fehlgeschlagen: {exc}"
+
+
 async def _execute_locked(job: dict, trigger: str) -> dict:
     cfg = settings_store.runtime()
     run_id = db.create_run(job["id"], trigger)
@@ -87,6 +105,19 @@ async def _execute_locked(job: dict, trigger: str) -> dict:
             b_url, b_token, job["url"], wait_ms=wait_ms, wait_selector=wait_selector
         )
         result = extract.extract_items(page["html"], plan, base_url=page.get("final_url") or job["url"])
+        warnings = list(result.get("warnings") or [])
+        http_status = page.get("http_status")
+        if isinstance(http_status, int) and http_status >= 400:
+            warnings.append(f"Seite antwortete mit HTTP {http_status}.")
+
+        screenshot_name = None
+        if not result["items"]:
+            screenshot_name, shot_warning = await _capture_diagnostic_screenshot(
+                b_url, b_token, job, run_id, wait_ms, wait_selector
+            )
+            if shot_warning:
+                warnings.append(shot_warning)
+
         previous = db.latest_ok_run(job["id"], before_run_id=run_id)
         previous_items = previous["data"] if previous else None
         key_field = plan.get("key_field") or plan["fields"][0]["name"]
@@ -97,9 +128,11 @@ async def _execute_locked(job: dict, trigger: str) -> dict:
             data=result["items"],
             diff=diff,
             duration_ms=int((time.monotonic() - started) * 1000),
-            http_status=page.get("http_status"),
+            http_status=http_status,
             final_url=page.get("final_url"),
             item_count=len(result["items"]),
+            warnings=warnings,
+            screenshot=screenshot_name,
         )
     except Exception as exc:  # Lauf wird als Fehler gespeichert, nicht geworfen
         message = str(exc).strip() or type(exc).__name__
@@ -109,7 +142,10 @@ async def _execute_locked(job: dict, trigger: str) -> dict:
             error=message[:2000],
             duration_ms=int((time.monotonic() - started) * 1000),
         )
-    return db.get_run(run_id)
+    run = db.get_run(run_id)
+    if run:
+        await notify.notify_run(db.get_job(job["id"]) or job, run)
+    return run
 
 
 async def analyze(
@@ -118,6 +154,7 @@ async def analyze(
     *,
     feedback: str = "",
     previous_plan: dict | None = None,
+    limit: int | None = 60,
 ) -> dict:
     """Seite laden, KI-Plan erzeugen, Vorschau-Extraktion (max. 2 KI-Versuche)."""
     cfg = settings_store.runtime()
@@ -138,15 +175,29 @@ async def analyze(
 
     for attempt in range(2):
         attempts += 1
-        ai = await ai_plan.generate_plan(
-            page["html"],
-            url,
-            goal,
-            api_key=o_key,
-            model=o_model,
-            feedback=current_feedback,
-            previous_plan=current_previous,
-        )
+        try:
+            ai = await ai_plan.generate_plan(
+                page["html"],
+                url,
+                goal,
+                api_key=o_key,
+                model=o_model,
+                feedback=current_feedback,
+                previous_plan=current_previous,
+            )
+        except ai_plan.PlanProblem:
+            raise
+        except extract.PlanError as exc:
+            if attempt == 0:
+                prefix = f"{feedback.strip()}\n\n" if feedback.strip() else ""
+                current_feedback = (
+                    prefix
+                    + f"Dein vorheriger Plan war ungültig ({exc}). "
+                    "Bitte korrigiere den Plan und verwende ausschließlich gültige CSS-Selektoren."
+                )
+                continue
+            raise
+
         plan = ai["plan"]
         last_plan = plan
         last_meta = ai["meta"]
@@ -175,10 +226,11 @@ async def analyze(
         )
 
     items = last_result["items"]
+    shown = items if limit is None else items[:limit]
     return {
         "plan": last_plan,
         "summary": last_meta.get("ai_summary") or last_plan.get("summary", ""),
-        "items": items[:60],
+        "items": shown,
         "item_count": len(items),
         "total_found": last_result.get("total_found", len(items)),
         "warnings": last_result.get("warnings", []),
@@ -201,7 +253,7 @@ async def extract_only(url: str, plan: dict) -> dict:
     result = extract.extract_items(page["html"], normal_plan, base_url=page.get("final_url") or url)
     return {
         "plan": normal_plan,
-        "items": result["items"][:60],
+        "items": result["items"],
         "item_count": len(result["items"]),
         "total_found": result.get("total_found", len(result["items"])),
         "warnings": result.get("warnings", []),

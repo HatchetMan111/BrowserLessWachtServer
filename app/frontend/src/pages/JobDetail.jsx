@@ -170,6 +170,21 @@ export default function JobDetail({ settings }) {
     }
   }
 
+  async function toggleNotify() {
+    setError('')
+    try {
+      const updated = await api.updateJob(jobId, { notify: !job.notify })
+      setJob((prev) => ({ ...prev, ...updated }))
+      setNotice(
+        updated.notify
+          ? 'Benachrichtigungen für diesen Scraper aktiviert.'
+          : 'Benachrichtigungen für diesen Scraper stummgeschaltet.'
+      )
+    } catch (err) {
+      setError(err.message)
+    }
+  }
+
   async function deleteJob() {
     setDeleting(true)
     try {
@@ -291,7 +306,7 @@ export default function JobDetail({ settings }) {
     return (
       <>
         <Link to="/" className="back-link"><Icon name="arrowLeft" size={16} /> Übersicht</Link>
-        <ErrorBox message={error || 'JOB_NOT_FOUND'} onRetry={() => loadAll()} />
+        <ErrorBox message={error || 'Scraper nicht gefunden.'} onRetry={() => loadAll()} />
       </>
     )
   }
@@ -318,6 +333,15 @@ export default function JobDetail({ settings }) {
           </button>
           <button type="button" className="btn btn-ghost" onClick={toggleEnabled} disabled={busy}>
             {job.enabled ? 'Pausieren' : 'Aktivieren'}
+          </button>
+          <button
+            type="button"
+            className="btn btn-ghost"
+            onClick={toggleNotify}
+            disabled={busy}
+            title={job.notify ? 'Benachrichtigungen aktiv – klicken zum Stummschalten' : 'Stummgeschaltet – klicken zum Aktivieren'}
+          >
+            <Icon name="bell" size={17} /> {job.notify ? 'Meldet' : 'Stumm'}
           </button>
           <button
             type="button"
@@ -376,6 +400,29 @@ export default function JobDetail({ settings }) {
               </div>
 
               {selected.status === 'error' && <ErrorBox message={selected.error || 'Lauf fehlgeschlagen.'} />}
+
+              {selected.warnings?.length > 0 && (
+                <div className="run-warnings" role="status">
+                  <strong>Hinweise</strong>
+                  <ul>
+                    {selected.warnings.map((warning, i) => (
+                      <li key={i}>{warning}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
+              {selected.has_screenshot && (
+                <details className="screenshot-box">
+                  <summary><Icon name="eye" size={15} /> Diagnose-Screenshot ansehen</summary>
+                  <img
+                    className="run-screenshot"
+                    src={`/api/runs/${selected.id}/screenshot`}
+                    alt={`Screenshot der Seite bei Lauf #${selected.id}`}
+                    loading="lazy"
+                  />
+                </details>
+              )}
 
               {selected.status === 'ok' && <DiffPanel run={selected} />}
 

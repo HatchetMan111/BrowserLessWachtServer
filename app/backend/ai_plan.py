@@ -7,6 +7,11 @@ import re
 import extract
 import openrouter
 
+
+class PlanProblem(extract.PlanError):
+    """Die KI meldet ein inhaltliches Problem der Seite (Captcha, leer, Consent)."""
+
+
 PLAN_SYSTEM_PROMPT = """Du bist ein präziser Web-Scraping-Assistent. Aus einer gerenderten Webseite und einem Ziel in Klartext erstellst du einen Extraktionsplan mit CSS-Selektoren.
 
 Antworte AUSSCHLIESSLICH mit gültigem JSON, ohne Markdown, ohne Erklärungen, genau nach diesem Schema:
@@ -94,7 +99,7 @@ def parse_json_content(content: str) -> dict:
 def normalize_ai_plan(raw: dict) -> dict:
     """KI-Rohplan prüfen und in einen gültigen Plan verwandeln."""
     if raw.get("problem"):
-        raise extract.PlanError(str(raw["problem"]).strip()[:500])
+        raise PlanProblem(str(raw["problem"]).strip()[:500])
     if not raw.get("fields"):
         raise extract.PlanError("Die KI hat keine extrahierbaren Felder gefunden.")
     # Explizit None-Werte nicht als Selektor interpretieren.

@@ -27,7 +27,7 @@ RAW_URL="${RAW_URL:-https://raw.githubusercontent.com/HatchetMan111/BrowserLessW
 INSTALL_DIR="/opt/scrapewacht"
 DATA_DIR="/opt/scrapewacht/data"
 HEALTH_PATH="/health"
-APP_VERSION="1.0.0"
+APP_VERSION="1.1.0"
 
 DEFAULT_CPU=1        # Browserless läuft woanders – hier nur FastAPI + SQLite + HTML-Parsing
 DEFAULT_RAM=1024     # MB
