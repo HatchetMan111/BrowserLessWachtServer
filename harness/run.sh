@@ -189,7 +189,7 @@ printf '%s\n' "$LAST_OUT" > "$inner_tmp"
 if bash -n "$inner_tmp"; then echo "PASS: inner script bash -n"; else echo "FAIL: inner script Syntax"; FAILED=1; fi
 expect_contains "inner script enthält DB-Pfad" "$LAST_OUT" 'SCRAPEWACHT_DB=${APP_DIR}/data/scrapewacht.db'
 expect_contains "inner script enthält Port" "$LAST_OUT" 'SCRAPEWACHT_PORT=${PORT}'
-expect_contains "inner script klont Repo" "$LAST_OUT" "HatchetMan111/ScrapeWacht-Proxmox"
+expect_contains "inner script klont Repo" "$LAST_OUT" "HatchetMan111/BrowserLessWachtServer"
 expect_contains "inner script startet Service" "$LAST_OUT" 'systemctl restart "$SERVICE_NAME"'
 if grep -q '\${APP_NAME}' "$inner_tmp"; then
   echo "FAIL: inner script enthält ungebundene Host-Variable \${APP_NAME}"; FAILED=1
@@ -206,7 +206,7 @@ expect_contains "Storage-Fallback auf local" "$LAST_OUT" "local (22.5 GB frei)"
 expect_contains "Summary-URL" "$LAST_OUT" "http://10.120.1.99:8799/"
 expect_contains "Summary API-Doku" "$LAST_OUT" "http://10.120.1.99:8799/docs"
 expect_contains "Summary Erster Schritt" "$LAST_OUT" "Browserless-URL/Token + OpenRouter-Key"
-expect_contains "Summary Update-Kommando mit RAW_URL" "$LAST_OUT" "raw.githubusercontent.com/HatchetMan111/ScrapeWacht-Proxmox/main/install/scrapewacht.sh"
+expect_contains "Summary Update-Kommando mit RAW_URL" "$LAST_OUT" "raw.githubusercontent.com/HatchetMan111/BrowserLessWachtServer/main/install/scrapewacht.sh"
 expect_contains "Summary nutzt CTID" "$LAST_OUT" "CTID=125"
 create_args=$(cat "$STATE/ct-125-create.log" 2>/dev/null || true)
 expect_contains "pct create unprivileged" "$create_args" "--unprivileged 1"

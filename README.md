@@ -19,7 +19,7 @@ Daten, vergleicht sie mit dem vorherigen Lauf (Diff) und holt sie per Cron-Zeitp
 ## 🚀 Installation (Einzeiler auf dem Proxmox-Host)
 
 ```bash
-bash -c "$(wget --no-cache -qLO - https://raw.githubusercontent.com/HatchetMan111/ScrapeWacht-Proxmox/main/install/scrapewacht.sh)"
+bash -c "$(wget --no-cache -qLO - https://raw.githubusercontent.com/HatchetMan111/BrowserLessWachtServer/main/install/scrapewacht.sh)"
 ```
 
 Das Script:
@@ -45,9 +45,9 @@ parallelen Läufen: `CPU=2 RAM=2048` setzen.
 
 ```bash
 # Update / Status / Entfernen (Container-ID wird automatisch über den Hostnamen gefunden)
-bash -c "$(wget --no-cache -qLO - https://raw.githubusercontent.com/HatchetMan111/ScrapeWacht-Proxmox/main/install/scrapewacht.sh)" -- --update
-bash -c "$(wget --no-cache -qLO - https://raw.githubusercontent.com/HatchetMan111/ScrapeWacht-Proxmox/main/install/scrapewacht.sh)" -- --status
-bash -c "$(wget --no-cache -qLO - https://raw.githubusercontent.com/HatchetMan111/ScrapeWacht-Proxmox/main/install/scrapewacht.sh)" -- --uninstall --yes
+bash -c "$(wget --no-cache -qLO - https://raw.githubusercontent.com/HatchetMan111/BrowserLessWachtServer/main/install/scrapewacht.sh)" -- --update
+bash -c "$(wget --no-cache -qLO - https://raw.githubusercontent.com/HatchetMan111/BrowserLessWachtServer/main/install/scrapewacht.sh)" -- --status
+bash -c "$(wget --no-cache -qLO - https://raw.githubusercontent.com/HatchetMan111/BrowserLessWachtServer/main/install/scrapewacht.sh)" -- --uninstall --yes
 ```
 
 Weitere Optionen: `--id <CTID>`, `--port <Port>`, `--force`, `--yes`, `--debug`, `--non-interactive`.
@@ -180,7 +180,7 @@ curl http://<CT-IP>:8799/api/jobs/1/latest
 
 ### Live-Test auf ProxSmartHome (26.12.2026)
 
-- **Host:** ProxSmartHome (PVE 9.1.1, 10.120.1.11). Getestet mit `install/scrapewacht.sh` (Commit `dc2877d`), Quell-Repo während des Tests als lokales Bare-Repo auf dem Host ausgeliefert (Git-Daemon), da `HatchetMan111/ScrapeWacht-Proxmox` noch nicht auf GitHub existiert.
+- **Host:** ProxSmartHome (PVE 9.1.1, 10.120.1.11). Getestet mit `install/scrapewacht.sh` (Commit `dc2877d`), Quell-Repo während des Tests als lokales Bare-Repo auf dem Host ausgeliefert (Git-Daemon), da `HatchetMan111/BrowserLessWachtServer` noch nicht auf GitHub existiert.
 - **Installation:** Exit 0; CT **109** (`scrapewacht`), **10.120.1.102**, Port **8799**; 1 vCPU / 1024 MB RAM / 6 GB Disk auf `local` (Thin-Pool hatte nicht genug Reserve → automatischer Fallback); `unprivileged: 1`, `onboot: 1`, `features: nesting=1,keyctl=1`; System nach Installation 1,3 GB / 5,9 GB belegt (24 %).
 - **Verifikation:** `systemctl is-active scrapewacht` = `active`; `/health` → `200 {"status":"ok","app":"scrapewacht","version":"1.0.0"}`; `/` 200 `text/html`; `/manifest.webmanifest` 200 `application/manifest+json`; `/sw.js` 200; `/docs` 200; `/openapi.json` enthält `/api/quick` und `/api/jobs`.
 - **Reboot-Test:** `pct reboot 109` → Service wieder `active`, `/health` 200, neue Uptime bestätigt (Neustart um 13:25:52), IP unverändert, `onboot: 1`.

@@ -1,6 +1,6 @@
 [Unit]
 Description=ScrapeWacht – KI-Scraper mit Browserless & OpenRouter
-Documentation=https://github.com/HatchetMan111/ScrapeWacht-Proxmox
+Documentation=https://github.com/HatchetMan111/BrowserLessWachtServer
 After=network-online.target
 Wants=network-online.target
 

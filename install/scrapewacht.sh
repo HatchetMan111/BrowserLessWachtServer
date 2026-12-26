@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # =============================================================================
 #  ScrapeWacht – Proxmox VE One-Liner Installer (Community-Scripts-Stil)
-#  Repo:   https://github.com/HatchetMan111/ScrapeWacht-Proxmox
+#  Repo:   https://github.com/HatchetMan111/BrowserLessWachtServer
 #  Zweck:  Erstellt einen LXC-Container und installiert ScrapeWacht:
 #          KI-gestütztes Web-Scraping mit Browserless + OpenRouter, Cron-Jobs,
 #          Lauf-Historie, Diff-Ansicht und REST-API (FastAPI + React + SQLite).
@@ -21,9 +21,9 @@ APP_NAME="ScrapeWacht"
 APP_SLUG="scrapewacht"
 SERVICE_NAME="scrapewacht"
 APP_PORT="${PORT:-8799}"
-REPO_URL="${REPO_URL:-https://github.com/HatchetMan111/ScrapeWacht-Proxmox}"
+REPO_URL="${REPO_URL:-https://github.com/HatchetMan111/BrowserLessWachtServer}"
 REPO_BRANCH="${REPO_BRANCH:-main}"
-RAW_URL="${RAW_URL:-https://raw.githubusercontent.com/HatchetMan111/ScrapeWacht-Proxmox/main/install/scrapewacht.sh}"
+RAW_URL="${RAW_URL:-https://raw.githubusercontent.com/HatchetMan111/BrowserLessWachtServer/main/install/scrapewacht.sh}"
 INSTALL_DIR="/opt/scrapewacht"
 DATA_DIR="/opt/scrapewacht/data"
 HEALTH_PATH="/health"
