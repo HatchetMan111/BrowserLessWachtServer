@@ -1,0 +1,32 @@
+[Unit]
+Description=ScrapeWacht – KI-Scraper mit Browserless & OpenRouter
+Documentation=https://github.com/HatchetMan111/ScrapeWacht-Proxmox
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=scrapewacht
+Group=scrapewacht
+WorkingDirectory=/opt/scrapewacht
+EnvironmentFile=/opt/scrapewacht/.env
+ExecStart=/opt/scrapewacht/.venv/bin/uvicorn --app-dir /opt/scrapewacht/app/backend main:app --host 0.0.0.0 --port ${SCRAPEWACHT_PORT} --proxy-headers --no-server-header
+Restart=always
+RestartSec=4
+TimeoutStopSec=20
+
+# Härtung für den unprivilegierten Dienst
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/scrapewacht/data
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+PrivateDevices=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+
+[Install]
+WantedBy=multi-user.target

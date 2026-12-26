@@ -1,0 +1,32 @@
+{
+  "name": "ScrapeWacht – KI-Scraper mit Browserless",
+  "short_name": "ScrapeWacht",
+  "description": "Webseiten mit KI in strukturierte Daten verwandeln: Browserless rendert, OpenRouter baut den Extraktionsplan, Cron hält alles aktuell.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#0a0c0f",
+  "theme_color": "#0a0c0f",
+  "lang": "de",
+  "icons": [
+    {
+      "src": "/icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icons/icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}
