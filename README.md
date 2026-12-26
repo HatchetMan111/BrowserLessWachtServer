@@ -176,7 +176,17 @@ curl http://<CT-IP>:8799/api/jobs/1/latest
 | UI-E2E + Layout + PWA + Offline (`harness/ui_check.py`, Playwright, Mock-Stack) | **222 passed, 0 failed** – Mobile 320–430 px, Desktop 768–1920 px, Inputs ≥ 16 px, Touch-Ziele ≥ 40 px, :focus-visible, Manifest/Icons/Service Worker, Offline-Shell + klare Meldung |
 | Mock-PVE-Harness (`harness/run.sh`: Install, Storage-Fallback, One-Liner-Formen, Update, Status, Uninstall, ERR-Trap, ID-Kollision …) | **75 Checks grün** |
 | `bash -n` + `shellcheck -S warning install/scrapewacht.sh` | grün |
-| Live-Test auf ProxSmartHome | ausstehend (GitHub-Repo noch nicht angelegt) |
+| Live-Test auf ProxSmartHome (26.12.2026) | CT 109 `scrapewacht` @ 10.120.1.102:8799 – Install, Reboot, Update, UI/PWA 29/29 grün (Details unten); **Test über den veröffentlichten GitHub-One-Liner steht noch aus**, solange das Repo nicht auf GitHub angelegt ist |
+
+### Live-Test auf ProxSmartHome (26.12.2026)
+
+- **Host:** ProxSmartHome (PVE 9.1.1, 10.120.1.11). Getestet mit `install/scrapewacht.sh` (Commit `dc2877d`), Quell-Repo während des Tests als lokales Bare-Repo auf dem Host ausgeliefert (Git-Daemon), da `HatchetMan111/ScrapeWacht-Proxmox` noch nicht auf GitHub existiert.
+- **Installation:** Exit 0; CT **109** (`scrapewacht`), **10.120.1.102**, Port **8799**; 1 vCPU / 1024 MB RAM / 6 GB Disk auf `local` (Thin-Pool hatte nicht genug Reserve → automatischer Fallback); `unprivileged: 1`, `onboot: 1`, `features: nesting=1,keyctl=1`; System nach Installation 1,3 GB / 5,9 GB belegt (24 %).
+- **Verifikation:** `systemctl is-active scrapewacht` = `active`; `/health` → `200 {"status":"ok","app":"scrapewacht","version":"1.0.0"}`; `/` 200 `text/html`; `/manifest.webmanifest` 200 `application/manifest+json`; `/sw.js` 200; `/docs` 200; `/openapi.json` enthält `/api/quick` und `/api/jobs`.
+- **Reboot-Test:** `pct reboot 109` → Service wieder `active`, `/health` 200, neue Uptime bestätigt (Neustart um 13:25:52), IP unverändert, `onboot: 1`.
+- **Update-Test:** `--update` Exit 0; SHA-256 von `/opt/scrapewacht/data/scrapewacht.db` (`ffc46517…`) und `.env` (`8a204690…`) vorher/nachher **identisch**; zuvor per API angelegte Einstellungen und Cron-Job (next_run 27.12. 06:00) erhalten; Service + Health grün. Testdaten danach aufgeräumt.
+- **Live-UI/PWA (Playwright):** 29/29 Checks – 1440, 390 und 320 px auf `/`, `/neu`, `/einstellungen` ohne horizontales Scrollen und ohne JS-Fehler; Manifest + Icons laden; Service Worker und Offline-Shell + klare Meldung „Keine Verbindung zum Server“ über SSH-Tunnel auf `localhost` (Secure Context) verifiziert.
+- **Noch offen:** Repo auf GitHub anlegen und pushen; danach den veröffentlichten `raw.githubusercontent.com`-One-Liner erneut als Install/Update gegen CT 109 fahren und hier nachtragen.
 
 Reproduzieren (lokal, ohne echte Keys – Mock-Stack liefert Browserless- und OpenRouter-Antworten):
 
