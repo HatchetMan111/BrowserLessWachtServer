@@ -34,7 +34,10 @@ case "$cmd" in
     done ;;
   status)
     id="${1:-}"
-    [[ -f "$STATE/ct-$id" ]] && { echo "status: running"; exit 0; }
+    if [[ -f "$STATE/ct-$id" ]]; then
+      if [[ -f "$STATE/ct-$id-stopped" ]]; then echo "status: stopped"; else echo "status: running"; fi
+      exit 0
+    fi
     echo "Configuration file does not exist" >&2; exit 1 ;;
   create)
     id="$1"; shift
@@ -42,10 +45,16 @@ case "$cmd" in
       echo "mock: pct create fehlgeschlagen" >&2; exit 1
     fi
     printf '%s\n' "$*" > "$STATE/ct-$id-create.log"
-    touch "$STATE/ct-$id"; exit 0 ;;
+    touch "$STATE/ct-$id"; rm -f "$STATE/ct-$id-stopped"; exit 0 ;;
   set) echo "set $*" >> "$STATE/set.log"; exit 0 ;;
-  start) echo "start $*" >> "$STATE/start.log"; exit 0 ;;
-  stop) echo "stop $*" >> "$STATE/stop.log"; exit 0 ;;
+  start) id="${1:-}"; echo "start $*" >> "$STATE/start.log"; rm -f "$STATE/ct-$id-stopped"; exit 0 ;;
+  stop)
+    # PVE 9.1: `pct stop <id> --timeout 60` scheitert mit Parse-Fehler (Usage) → mocken
+    if [[ "$*" == *"--timeout"* ]]; then
+      echo "pct stop <vmid> [OPTIONS]" >&2
+      exit 255
+    fi
+    id="${1:-}"; echo "stop $*" >> "$STATE/stop.log"; touch "$STATE/ct-$id-stopped"; exit 0 ;;
   destroy) echo "destroy $*" >> "$STATE/destroy.log"; rm -f "$STATE/ct-${1:-}"; exit 0 ;;
   exec)
     id="${1:-}"; shift || true; [[ "${1:-}" == "--" ]] && shift

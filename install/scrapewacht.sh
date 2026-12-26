@@ -262,6 +262,19 @@ container_running() {
   [[ "$st" == *running* ]]
 }
 
+# PVE 9.1 kennt bei `pct stop` kein --timeout (Parse-Fehler) → ohne Option stoppen und warten.
+stop_container() {
+  container_running || return 0
+  msg_info "Stoppe Container ${CTID} …"
+  pct stop "$CTID" >/dev/null 2>&1 || true
+  local i
+  for ((i = 1; i <= 30; i++)); do
+    container_running || return 0
+    sleep 1
+  done
+  return 0
+}
+
 ct_hostname_of() {
   pct config "$1" 2>/dev/null | awk -F': ' '/^hostname:/ {print $2; exit}' || true
 }
@@ -761,9 +774,7 @@ uninstall_script() {
       exit 0
     fi
   fi
-  if container_running; then
-    pct stop "$CTID" --timeout 60 || true
-  fi
+  stop_container
   pct destroy "$CTID" --purge
   msg_ok "Container ${CTID} (${APP_NAME}) entfernt."
 }
@@ -805,7 +816,7 @@ main() {
     existing_host=$(ct_hostname_of "$CTID" || true)
     if ((FORCE)) && [[ "$existing_host" == "$APP_SLUG" ]]; then
       msg_warn "--force: vorhandenen ${APP_NAME}-Container ${CTID} neu aufsetzen"
-      if container_running; then pct stop "$CTID" --timeout 60 || true; fi
+      stop_container
       pct destroy "$CTID" --purge
     elif pct status "$CTID" &>/dev/null && [[ "$existing_host" == "$APP_SLUG" || -z "$existing_host" ]]; then
       msg_warn "Container ${CTID} existiert bereits."
