@@ -541,7 +541,7 @@ apt_get() {
 
 log "Pakete installieren (curl, git, python3-venv)"
 apt_get update -qq
-apt_get install -y -qq ca-certificates curl git python3 python3-venv python3-pip
+apt_get install -y -qq --no-install-recommends ca-certificates curl git python3 python3-venv python3-pip
 apt-get check >/dev/null
 python3 -c 'import venv' 2>/dev/null || { echo "[setup] python3-venv fehlt" >&2; exit 1; }
 
