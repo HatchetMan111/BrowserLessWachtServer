@@ -193,7 +193,7 @@ curl http://<CT-IP>:8799/api/jobs/1/latest
 | UI-E2E + Layout + PWA + Offline (`harness/ui_check.py`, Playwright, Mock-Stack) | **237 passed, 0 failed** – Mobile 320–430 px, Desktop 768–1920 px, Inputs ≥ 16 px, Touch-Ziele ≥ 40 px, :focus-visible, Manifest/Icons/Service Worker, Offline-Shell + klare Meldung, Benachrichtigungs-Einstellungen + Testnachricht + Telegram/ntfy-Meldung bei Änderung/Fehler, Notify-Schalter, Diagnose-Screenshot + Warnungen bei 0 Einträgen |
 | Mock-PVE-Harness (`harness/run.sh`: Install, Storage-Fallback, One-Liner-Formen, Update, Status, Uninstall, ERR-Trap, ID-Kollision …) | **75 Checks grün** |
 | `bash -n` + `shellcheck -S warning install/scrapewacht.sh` | grün |
-| Live-Test auf ProxSmartHome (26.12.2026) | **veröffentlichter GitHub-One-Liner** getestet: CT 112 `scrapewacht` @ 10.120.1.184:8799 – Install, Reboot, Update, Status, Uninstall, UI/PWA 19/19 grün (Details unten) |
+| Live-Test auf ProxSmartHome (26.12.2026) | **veröffentlichter GitHub-One-Liner** getestet: CT 112 `scrapewacht` @ 10.120.1.184:8799 – Install v1.0.0 (Reboot, Update, Status, Uninstall, UI/PWA 19/19) und Update auf **v1.1.0** (DB-Migration, `.env` erhalten, UI 9/9) grün (Details unten) |
 
 ### Live-Test auf ProxSmartHome (26.12.2026)
 
@@ -205,7 +205,9 @@ curl http://<CT-IP>:8799/api/jobs/1/latest
 - **Status-Test (veröffentlichter One-Liner, `--status`, ohne CTID):** Exit 0, `[INFO] Container 112 (scrapewacht) automatisch gefunden`, `Service: active`, `HTTP: 200 -> http://10.120.1.184:8799/health`.
 - **Uninstall-Test (veröffentlichter One-Liner, `--uninstall --yes`):** am früheren Test-Container CT 109 ausgeführt → Exit 0, `[ OK ] Container 109 (ScrapeWacht) entfernt.`; `pct list` zeigt danach nur noch CT 112. Dabei gefunden und in Commit `7317174` behoben: `pct stop <id> --timeout 60` ist auf PVE 9.1 ein Parse-Fehler → neuer `stop_container()`-Helfer stoppt ohne Option und wartet auf den Status; der Mock im Harness bildet das jetzt nach (75 Checks grün).
 - **Live-UI/PWA (Playwright):** 19/19 Checks – 1440, 390 und 320 px auf `/`, `/neu`, `/einstellungen` ohne horizontales Scrollen und ohne JS-Fehler; `/docs` + `/openapi.json`; Manifest + Icons laden; Service Worker und Offline-Shell + klare Meldung „Keine Verbindung zum Server“ über SSH-Tunnel auf `localhost` (Secure Context) verifiziert.
-- **Stand der Live-Instanz:** Einstellungen sind bewusst leer (noch keine Browserless-/OpenRouter-Zugänge hinterlegt), Test-Jobs wurden entfernt. Nach dem Eintragen der Keys ist der erste Scraper unter `/neu` in ~30 s einsatzbereit.
+- **Update auf v1.1.0 (26.12.2026, veröffentlichter One-Liner, `--update`, ohne CTID):** Commit `e1fea56` (Raw-Link HTTP 200, SHA-256 `0ead0f40…` identisch mit lokal), Exit 0, Auto-Erkennung `Container 112 (scrapewacht)`; `/health` + `/api/meta` → `version: "1.1.0"`; Service `active` + `enabled`; `.env` vorher/nachher identisch (`8a204690…`); DB `f80b1d42…` → `ad5d1d08…` – neue Spalten `jobs.notify`, `runs.warnings_json`, `runs.screenshot` wurden beim Start automatisch migriert; `/sw.js` liefert Cache `scrapewacht-shell-v1.1.0`; `POST /api/settings/test/notify` ohne Konfiguration → `412` mit klarer Meldung („Keine Benachrichtigung konfiguriert …“); `GET /api/runs/9999/screenshot` → `404`.
+- **Live-UI v1.1.0 (Playwright):** 9/9 Checks – `/`, `/neu`, `/einstellungen` auf 1440, 390 und 320 px ohne horizontales Scrollen und ohne JS-Fehler; Karte „Benachrichtigungen“ mit Telegram-/ntfy-Feldern vorhanden; Sidebar zeigt `v1.1.0`.
+- **Stand der Live-Instanz:** v1.1.0, Einstellungen sind bewusst leer (noch keine Browserless-/OpenRouter-/Telegram-/ntfy-Zugänge hinterlegt), Test-Jobs wurden entfernt. Nach dem Eintragen der Keys ist der erste Scraper unter `/neu` in ~30 s einsatzbereit.
 
 Reproduzieren (lokal, ohne echte Keys – Mock-Stack liefert Browserless- und OpenRouter-Antworten):
 
